@@ -34,7 +34,7 @@ Most "connect your email/calendar to AI" tools route your data through a hosted 
 ## Install
 
 ```bash
-git clone https://github.com/<your-username>/local-apple-mcp.git
+git clone https://github.com/armyrunner9916/local-apple-mcp.git
 cd local-apple-mcp
 
 # 1. Build the two Swift helpers (compiles calendar_helper + photos_helper)
@@ -158,6 +158,10 @@ local-apple-mcp/
 ├── LICENSE                 # MIT
 └── README.md
 ```
+
+## More from Armyrunner Studios
+
+Built by [Armyrunner Studios](https://armyrunner-studios.com). Stop by to see the other apps I've shipped.
 
 ## License
 
