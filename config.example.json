@@ -1,0 +1,33 @@
+{
+  "mail": {
+    "accounts": [
+      "you@gmail.com",
+      "you@work.com"
+    ]
+  },
+  "calendar": {
+    "excludedCalendars": [
+      "Holidays in United States",
+      "Siri Suggestions",
+      "US Holidays",
+      "Birthdays"
+    ]
+  },
+  "notes": {
+    "defaultFolder": "Claude Notes",
+    "scriptsFolder": "Claude Scripts"
+  },
+  "specialDates": {
+    "birthdays": [
+      { "name": "Alex Doe", "month": 3, "day": 14 }
+    ],
+    "anniversaries": [
+      { "name": "Wedding Anniversary", "month": 6, "day": 8, "year": 2020 }
+    ],
+    "holidays": [
+      { "name": "Mother's Day", "month": 5, "dynamic": "second_sunday" },
+      { "name": "Father's Day", "month": 6, "dynamic": "third_sunday" },
+      { "name": "New Year's Day", "month": 1, "day": 1 }
+    ]
+  }
+}

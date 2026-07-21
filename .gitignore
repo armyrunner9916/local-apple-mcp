@@ -1,0 +1,12 @@
+# Your personal config — never commit this
+config.json
+
+# Compiled Swift helpers — users build these locally with ./build.sh
+calendar_helper
+photos_helper
+
+# macOS / editor / tooling noise
+.DS_Store
+node_modules/
+.claude/
+*.log
