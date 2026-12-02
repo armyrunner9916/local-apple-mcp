@@ -1,0 +1,88 @@
+LOCAL APPLE MCP — CHANGE NOTES
+December 2, 2026
+
+These notes describe the improvements merged in pull requests #1–#5. They are
+not a new version number or a security certification. See the individual pull
+requests for implementation details and the validation records.
+
+SECURITY AND PRIVACY (PR #1)
+
+- Changed Mail's AppleScript execution to pass inputs as arguments instead of
+  inserting them into a shell command. Added runtime validation and bounded
+  inputs to reduce command-injection and malformed-input risks.
+- Changed photo exports to use a private temporary directory, removed after
+  normal completion. Abrupt termination can leave temporary copies behind.
+- Made iCloud photo downloads an explicit opt-in and documented that behavior.
+- Clarified that local execution does not prevent an MCP client from sending
+  results to a remote model provider, and that Apple apps may sync data.
+- Documented untrusted Mail and Calendar content and the risks of allowing it
+  to influence an assistant's tool use.
+
+PROTOCOL, TESTS, AND AUTOMATION (PR #2)
+
+- Added tests for the MCP stdio lifecycle, tool discovery, invalid input,
+  notifications, pings, and platform-helper errors. Fixed cases where malformed
+  requests could terminate the server or failed tools could look successful.
+- Added GitHub Actions checks for Node 18 and 24 on Linux and Swift compilation
+  plus tests on macOS, to catch regressions across supported environments.
+- Added TESTING.md with a separate opt-in native Mac checklist. Automated mocks
+  and hosted builds cannot prove real account permissions or app behavior.
+
+SETUP AND DOCUMENTATION (PR #3)
+
+- Added npm run doctor to check platform, Node, helper files, and configuration
+  without opening Apple apps or requesting permissions. It does not verify
+  macOS privacy grants, connected accounts, or client connectivity.
+- Updated the README with a quick start, client configuration, a per-tool
+  permissions table, troubleshooting, and a clearer explanation of data flow.
+- Added TOOL_REFERENCE.md with tool arguments, examples, limits, and caveats.
+
+MAIL, CALENDAR, AND PHOTOS (PR #4)
+
+- Added inbox search that can include already-read messages and older mail,
+  while retaining recent unread-or-flagged messages as the default. Added
+  sender and subject filters, bounded scans, continuation cursors, and
+  per-account errors. The search covers INBOX, not Sent, Archive or folders.
+- Added read_mail_body to fetch an individual message's text on request in
+  bounded output chunks. Attachments and raw MIME are not included. Previews
+  during search are optional and off by default.
+- Added paginated Photos metadata search and retained Calendar identifiers,
+  ISO timestamps, recurrence and all-day information while omitting event notes.
+- Returned structured JSON as MCP text content and documented a compatibility
+  change: consumers parsing the former prose format need to update.
+- Documented that live inbox and photo-library changes can shift pages; results
+  aren't a fixed snapshot and Mail ordering is only within each scan slice.
+
+DAILY BRIEFING (PR #5)
+
+- Added daily_briefing, with explicit Mail and/or Calendar source selection.
+  It returns bounded metadata with source references, errors, and pagination
+  signals, so a partial scan is not mistaken for a complete result.
+- The briefing doesn't request message bodies or previews, search Photos, or
+  create notes. Configured personal dates are separately opt-in.
+- Added DAILY_BRIEFING.md with usage guidance and an illustrative example.
+
+VALIDATION AND KNOWN FOLLOW-UPS
+
+- The suite had 43 passing tests at the end of this work. GitHub Actions passed
+  the Linux checks and macOS Swift build/tests. The tests use mock Apple data.
+- On a Mac, Terminal-hosted Codex exercised Mail search, a message body in
+  successive chunks, Calendar results, Photos pagination and cleanup, and the
+  daily briefing. In one test an unread message remained unread after fetching
+  a body chunk. Results from one Mac/account do not guarantee every setup.
+- The live briefing returned a Calendar source reference but no Mail messages;
+  Mail item provenance was tested with mocks, not in that particular live run.
+- A confirmed uncached iCloud-only photo was unavailable for testing. Desktop
+  Photos permission/connector setup and Mail body Unicode chunk boundaries
+  remain to be verified in the relevant environments.
+- Tool results may be displayed in client activity logs and transmitted to a
+  model provider. Mail's backend may materialize a full message or contact its
+  provider before returning an output-limited chunk.
+
+PULL REQUESTS
+
+#1 https://github.com/armyrunner9916/local-apple-mcp/pull/1
+#2 https://github.com/armyrunner9916/local-apple-mcp/pull/2
+#3 https://github.com/armyrunner9916/local-apple-mcp/pull/3
+#4 https://github.com/armyrunner9916/local-apple-mcp/pull/4
+#5 https://github.com/armyrunner9916/local-apple-mcp/pull/5
