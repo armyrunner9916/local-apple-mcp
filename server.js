@@ -232,7 +232,7 @@ const TOOLS = [
   {
     name: "search_photos",
     description:
-      "Search the macOS Photos library by metadata ONLY (no image data returned). Returns JSON: id, filename, favorite, dimensions, orientation, creation date, and GPS when present. Read-only. Use this FIRST to narrow candidates cheaply, then pass the best ids to view_photos to actually see them. To discover album names, set list_albums true. NOTE: PhotoKit does not expose Apple's on-device scene labels or user keyword tags via public query, so the 'keyword' arg matches the FILENAME only. Real subject/scene matching is done by the model viewing the shortlist via view_photos; pre-filter on album, location (GPS), date, and favorites.",
+      "Search the macOS Photos library by metadata only (no image data returned). Returns identifiers, filenames, favorites, dimensions, creation dates, and GPS when present. Filter by album, date, favorites, or filename; there is no GPS filter. Use view_photos to see selected images. Set list_albums to discover albums. The keyword argument matches filenames, not scene labels or tags.",
     inputSchema: {
       type: "object",
       properties: {
