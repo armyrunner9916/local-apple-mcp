@@ -5,11 +5,11 @@
 // Usage:
 //   ./photos_helper --list-albums
 //   ./photos_helper --search --album "Maui 2025" --limit 50
-//   ./photos_helper --search --favorites --days 90 --limit 50
+//   ./photos_helper --search --favorites --days 90 --limit 50 --offset 50
 //   ./photos_helper --search --keyword "beach" --limit 50
 //   ./photos_helper --export --ids <id1> <id2> ... --max-dim 640 --out /tmp/reelriff_photos
 //
-// --search  → JSON array of photo metadata (NO image bytes). Cheap. Use to narrow.
+// --search  → JSON object with photo metadata and pagination (NO image bytes).
 // --export  → writes downscaled JPEGs for specific ids; prints JSON of file paths.
 //             Use ONLY on the final shortlist so vision tokens stay bounded.
 
@@ -117,6 +117,16 @@ if flag("--list-albums") {
 // ── --search ──────────────────────────────────────────────────────────────────
 if flag("--search") {
     let limit = max(1, min(Int(value("--limit") ?? "50") ?? 50, 200))
+    let offset: Int
+    if flag("--offset") {
+        guard let rawOffset = value("--offset"), let parsedOffset = Int(rawOffset),
+              (0...10000).contains(parsedOffset) else {
+            fail("--offset must be an integer from 0 to 10000")
+        }
+        offset = parsedOffset
+    } else {
+        offset = 0
+    }
     let fetch = PHFetchOptions()
     fetch.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
 
@@ -149,10 +159,18 @@ if flag("--search") {
 
     let keywordFilter = value("--keyword")?.lowercased()
     var out: [[String: Any]] = []
+    var matched = 0
+    var hasMore = false
+    var examined = 0
+    var scanTruncated = false
 
     assetsResult.enumerateObjects { asset, _, stop in
-        if out.count >= limit { stop.pointee = true; return }
-
+        if examined >= 20000 {
+            scanTruncated = true
+            stop.pointee = true
+            return
+        }
+        examined += 1
         // Pull resource filename (useful context for Claude).
         let resources = PHAssetResource.assetResources(for: asset)
         let filename = resources.first?.originalFilename ?? ""
@@ -163,6 +181,17 @@ if flag("--search") {
         if let kw = keywordFilter {
             let hay = filename.lowercased()
             if !hay.contains(kw) { return }
+        }
+
+        // Offset applies after all filters, including the filename filter above.
+        if matched < offset {
+            matched += 1
+            return
+        }
+        if out.count == limit {
+            hasMore = true
+            stop.pointee = true
+            return
         }
 
         var entry: [String: Any] = [
@@ -184,8 +213,16 @@ if flag("--search") {
         out.append(entry)
     }
 
+    let nextOffset = offset + out.count
+    let output: [String: Any] = [
+        "items": out,
+        "offset": offset,
+        "next_offset": hasMore && nextOffset <= 10000 ? nextOffset as Any : NSNull(),
+        "has_more": hasMore,
+        "scan_truncated": scanTruncated
+    ]
     let data = try! JSONSerialization.data(
-        withJSONObject: out, options: [.prettyPrinted, .sortedKeys])
+        withJSONObject: output, options: [.prettyPrinted, .sortedKeys])
     FileHandle.standardOutput.write(data)
     FileHandle.standardOutput.write("\n".data(using: .utf8)!)
     exit(0)

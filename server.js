@@ -7,7 +7,8 @@
  * sync data or download iCloud assets when explicitly requested.
  *
  * Tools:
- *   read_mail       (read-only)   Apple Mail — unread + flagged messages
+ *   read_mail       (read-only)   Apple Mail inbox search, including read mail
+ *   read_mail_body  (read-only)   On-demand inbox message text
  *   read_calendar   (read-only)   Apple Calendar — events, recurrence-expanded
  *   search_photos   (read-only)   Photos library — metadata only, no image bytes
  *   view_photos     (read-only)   Photos library — exports downscaled JPEGs to a
@@ -25,6 +26,7 @@ const readline = require("readline");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
+const mailBody = require("./mail-body");
 
 const CALENDAR_HELPER = path.join(__dirname, "calendar_helper");
 const PHOTOS_HELPER = path.join(__dirname, "photos_helper");
@@ -186,10 +188,11 @@ function checkUpcomingSpecialDates(daysAhead = 14) {
 // ── MCP Tools ─────────────────────────────────────────────────────────────────
 
 const TOOLS = [
+  mailBody.tool,
   {
     name: "read_mail",
     description:
-      "Read unread and flagged emails from Apple Mail. Returns sender, subject, date, and a short preview. Read-only — never sends, deletes, or modifies anything. Which accounts are checked comes from config.json (mail.accounts) unless you pass specific accounts.",
+      "Search Apple Mail inboxes, defaulting to unread or flagged messages from the last 30 days. Set scope to all and all_dates true to search all messages. Each call scans 100 inbox entries per account by default (adjustable to 1–1000) and sorts matches newest first within that slice. Use next_offset for more matches in the slice, then next_scan_cursor to advance through the inbox. Positions can shift as mail changes; ordering is not global. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -199,6 +202,7 @@ const TOOLS = [
         },
         accounts: {
           type: "array",
+          maxItems: 20,
           items: { type: "string" },
           description:
             "Specific Apple Mail account names to check. Defaults to config.json mail.accounts if omitted.",
@@ -208,6 +212,14 @@ const TOOLS = [
           description:
             "Only consider mail received in the last N days (default 30). Keeps queries fast on large inboxes.",
         },
+        sender: { type: "string", maxLength: 200, description: "Optional case-insensitive sender substring." },
+        subject: { type: "string", maxLength: 200, description: "Optional case-insensitive subject substring." },
+        offset: { type: "integer", description: "Zero-based offset applied separately to each account (default 0)." },
+        scan_cursor: { type: "integer", description: "Zero-based raw inbox position for the next scan slice, per account (default 0)." },
+        scan_limit: { type: "integer", description: "Inbox entries to scan per account and call (default 100, maximum 1000); lower this if Mail times out." },
+        scope: { type: "string", enum: ["unread_flagged", "all"], description: "Message selection (default unread_flagged)." },
+        all_dates: { type: "boolean", description: "Search all dates instead of the days_back window (default false)." },
+        include_previews: { type: "boolean", description: "Fetch previews for returned messages (default false). May load message bodies from the provider." },
       },
     },
   },
@@ -220,7 +232,7 @@ const TOOLS = [
       properties: {
         days_ahead: {
           type: "number",
-          description: "How many days ahead to look (default 7, max 7)",
+          description: "Days from the start of today (default 7, max 30)",
         },
         today_only: {
           type: "boolean",
@@ -260,6 +272,7 @@ const TOOLS = [
           type: "boolean",
           description: "If true, ignore other filters and return the list of albums with photo counts.",
         },
+        offset: { type: "integer", description: "Zero-based offset after filtering (default 0, max 10000)." },
       },
     },
   },
@@ -306,9 +319,9 @@ const TOOLS = [
 
 // Validate at runtime: tool schemas are hints to clients, not a security boundary.
 const INTEGER_LIMITS = {
-  read_mail: { max_messages: [1, 100], days_back: [1, 3650] },
-  read_calendar: { days_ahead: [1, 7] },
-  search_photos: { days_back: [1, 36500], limit: [1, 200] },
+  read_mail: { max_messages: [1, 100], days_back: [1, 3650], offset: [0, 1000], scan_cursor: [0, 2147482647], scan_limit: [1, 1000] },
+  read_calendar: { days_ahead: [1, 30] },
+  search_photos: { days_back: [1, 36500], limit: [1, 200], offset: [0, 10000] },
   view_photos: { max_dim: [64, 2048] },
 };
 
@@ -340,120 +353,197 @@ function validateArguments(name, args) {
     const bounds = INTEGER_LIMITS[name]?.[key];
     if (bounds && (!Number.isInteger(value) || value < bounds[0] || value > bounds[1]))
       throw new Error(`${key} must be an integer between ${bounds[0]} and ${bounds[1]}`);
+    if (name === "read_mail" && typeof value === "string" && schema.maxLength !== undefined && value.length > schema.maxLength)
+      throw new Error(`${key} must be at most ${schema.maxLength} characters`);
+    if (name === "read_mail" && schema.enum && !schema.enum.includes(value))
+      throw new Error(`${key} must be one of the supported values`);
   }
   return args;
 }
 
 // ── Tool Handlers ─────────────────────────────────────────────────────────────
 
-function handleReadMail({ max_messages = 10, accounts, days_back = 30 } = {}) {
-  const targetAccounts =
-    accounts && accounts.length ? accounts : CONFIG.mail.accounts;
-
-  if (!Array.isArray(targetAccounts) || targetAccounts.some((a) => typeof a !== "string" || !a.length || a.includes("\0"))) {
-    throw new Error("Configured mail accounts must be nonempty strings without NUL");
+function handleReadMail({ max_messages = 10, accounts, days_back = 30, offset = 0, sender = '', subject = '', scan_cursor = 0, scan_limit = 100, scope = 'unread_flagged', all_dates = false, include_previews = false } = {}) {
+  const targetAccounts = accounts && accounts.length ? accounts : CONFIG.mail.accounts;
+  if (!Array.isArray(targetAccounts) || targetAccounts.some((a) => typeof a !== 'string' || !a.length || a.includes('\0'))) {
+    throw new Error('Configured mail accounts must be nonempty strings without NUL');
+  }
+  if (targetAccounts.length > 20) throw new Error('At most 20 mail accounts may be checked per call');
+  if (!targetAccounts.length) {
+    return { isError: true, content: [{ type: 'text', text: 'No mail accounts configured. Add account names to config.json under mail.accounts.' }] };
   }
 
-  if (!targetAccounts || targetAccounts.length === 0) {
-    return {
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text:
-            "No mail accounts configured. Copy config.example.json to config.json and add " +
-            "your Apple Mail account names under mail.accounts. The name must match exactly " +
-            "what Apple Mail shows in Settings → Accounts (e.g. \"Google\" or \"you@gmail.com\").",
-        },
-      ],
-    };
-  }
-
-  const results = [];
-  let failed = 0;
-
-  for (const account of targetAccounts) {
-    const script = `
+  // Fixed script; account and numeric values are passed as argv. Each text field
+  // is base64 encoded by Foundation to preserve tabs, newlines and Unicode.
+  const script = `use framework "Foundation"
+use scripting additions
+on encodeText(inputText)
+  set nsText to current application's NSString's stringWithString:(inputText as text)
+  set bytes to nsText's dataUsingEncoding:(current application's NSUTF8StringEncoding)
+  return (bytes's base64EncodedStringWithOptions:0) as text
+end encodeText
 on run argv
   set acctName to item 1 of argv
   set daysBack to (item 2 of argv) as integer
-  set maxMessages to (item 3 of argv) as integer
-tell application "Mail"
-  launch
-  set output to ""
-  set acct to account acctName
-  set inboxRef to mailbox "INBOX" of acct
-  set cutoffDate to (current date) - (daysBack * days)
-  set unreadMessages to (messages of inboxRef whose read status is false and date received > cutoffDate)
-  set flaggedMessages to (messages of inboxRef whose flagged status is true and date received > cutoffDate)
-  set allMessages to unreadMessages & flaggedMessages
-  set msgCount to 0
-  repeat with m in allMessages
-    if msgCount >= maxMessages then exit repeat
-    set msgCount to msgCount + 1
-    set msgSender to sender of m
-    set msgSubject to subject of m
-    set msgDate to date received of m as string
-    set msgRead to read status of m
-    set msgFlagged to flagged status of m
-    set preview to (content of m)
-    if (count of preview) > 200 then
-      set preview to (text 1 thru 200 of preview) & "..."
-    end if
-    set output to output & "---" & linefeed
-    set output to output & "ACCOUNT: " & acctName & linefeed
-    set output to output & "FROM: " & msgSender & linefeed
-    set output to output & "SUBJECT: " & msgSubject & linefeed
-    set output to output & "DATE: " & msgDate & linefeed
-    set output to output & "UNREAD: " & (not msgRead) & linefeed
-    set output to output & "FLAGGED: " & msgFlagged & linefeed
-    set output to output & "PREVIEW: " & preview & linefeed
-  end repeat
-  if output is "" then
-    return "Account " & acctName & ": no unread or flagged messages in the last " & daysBack & " days."
+  set scopeName to "unread_flagged"
+  set allDates to false
+  set scanCursor to 0
+  set scanLimit to 100
+  if (count of argv) ≥ 7 then
+    set scopeName to item 4 of argv
+    set allDates to (item 5 of argv is "true")
+    set scanCursor to (item 6 of argv) as integer
+    set scanLimit to (item 7 of argv) as integer
   end if
-  return output
-end tell
+  tell application "Mail"
+    launch
+    set acct to account acctName
+    set inboxRef to mailbox "INBOX" of acct
+    set referenceDate to current date
+    set cutoffDate to referenceDate - (daysBack * days)
+    set output to ""
+    set inboxCount to count messages of inboxRef
+    set scanEnd to scanCursor + scanLimit
+    if scanEnd > inboxCount then set scanEnd to inboxCount
+    if scanCursor < inboxCount then
+      repeat with messageIndex from (scanCursor + 1) to scanEnd
+        set m to message messageIndex of inboxRef
+        set msgDate to date received of m
+        set msgRead to read status of m
+        set msgFlagged to flagged status of m
+        if (allDates or msgDate > cutoffDate) and (scopeName is "all" or msgRead is false or msgFlagged is true) then
+          set msgId to id of m as text
+          set msgSender to sender of m as text
+          set msgSubject to subject of m as text
+          set msgTime to (msgDate - referenceDate) as integer
+          set output to output & (my encodeText(msgId)) & tab & (my encodeText(msgSender)) & tab & (my encodeText(msgSubject)) & tab & (my encodeText(msgDate as text)) & tab & msgTime & tab & (msgRead as text) & tab & (msgFlagged as text) & linefeed
+        end if
+      end repeat
+    end if
+    if scanEnd < inboxCount then set output to output & "#SCAN_TRUNCATED" & linefeed
+    return output
+  end tell
 end run`;
 
+  // A second call fetches bodies only for the selected page. Message IDs are
+  // passed as argv and resolved in the same account and inbox as the scan.
+  const previewScript = `use framework "Foundation"
+use scripting additions
+on encodeText(inputText)
+  set nsText to current application's NSString's stringWithString:(inputText as text)
+  set bytes to nsText's dataUsingEncoding:(current application's NSUTF8StringEncoding)
+  return (bytes's base64EncodedStringWithOptions:0) as text
+end encodeText
+on run argv
+  set acctName to item 1 of argv
+  set requestedIds to rest of argv
+  set output to ""
+  tell application "Mail"
+    set inboxRef to mailbox "INBOX" of account acctName
+    repeat with requestedId in requestedIds
+      set idText to requestedId as text
+      try
+        set msgId to idText as integer
+        set m to message id msgId of inboxRef
+        set preview to content of m as text
+        if (count of preview) > 200 then set preview to (text 1 thru 200 of preview) & "..."
+        set output to output & (my encodeText(idText)) & tab & "x" & (my encodeText(preview)) & linefeed
+      on error
+        set output to output & (my encodeText(idText)) & tab & "E" & linefeed
+      end try
+    end repeat
+  end tell
+  return output
+end run`;
+
+  const results = [];
+  let failed = 0;
+  const deadline = Date.now() + 60000;
+  const timeRemaining = () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      const error = new Error('Mail request deadline reached');
+      error.code = 'ETIMEDOUT';
+      throw error;
+    }
+    return Math.min(20000, remaining);
+  };
+  for (const account of targetAccounts) {
     try {
-      const result = runOsascript(script, [account, days_back, max_messages], 20000);
-      if (result) results.push(result);
-    } catch (e) {
+      const args = [account, days_back, max_messages];
+      if (scan_cursor !== 0 || scan_limit !== 100 || scope !== 'unread_flagged' || all_dates) args.push(scope, String(all_dates), scan_cursor, scan_limit);
+      const raw = runOsascript(script, args, timeRemaining());
+      const unique = new Map();
+      let scanTruncated = false;
+      for (const line of raw ? raw.split('\n') : []) {
+        if (line === '#SCAN_TRUNCATED') { scanTruncated = true; continue; }
+        const fields = line.split('\t');
+        if (fields.length !== 7 || !/^-?\d+$/.test(fields[4]) || !['true', 'false'].includes(fields[5]) || !['true', 'false'].includes(fields[6])) {
+          throw new Error('Unexpected Mail output');
+        }
+        const decode = (field) => Buffer.from(field, 'base64').toString('utf8');
+        const message = { id: decode(fields[0]), sender: decode(fields[1]), subject: decode(fields[2]), date: decode(fields[3]), unread: fields[5] === 'false', flagged: fields[6] === 'true', sort_time: Number(fields[4]) };
+        if (!/^\d+$/.test(message.id) || !Number.isSafeInteger(message.sort_time)) throw new Error('Unexpected Mail output');
+        const previous = unique.get(message.id);
+        if (previous) {
+          previous.unread ||= message.unread;
+          previous.flagged ||= message.flagged;
+        } else unique.set(message.id, message);
+      }
+      const senderQuery = sender.toLowerCase();
+      const subjectQuery = subject.toLowerCase();
+      const filtered = [...unique.values()].filter((m) => m.sender.toLowerCase().includes(senderQuery) && m.subject.toLowerCase().includes(subjectQuery));
+      filtered.sort((a, b) => b.sort_time - a.sort_time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      const messages = filtered.slice(offset, offset + max_messages).map(({ sort_time, ...message }) => message);
+      const nextOffset = offset + messages.length < filtered.length ? offset + messages.length : null;
+      let previewError = null;
+      if (include_previews && messages.length) {
+        try {
+          const previewRaw = runOsascript(previewScript, [account, ...messages.map((message) => message.id)], timeRemaining());
+          const previews = new Map();
+          for (const line of previewRaw ? previewRaw.split('\n') : []) {
+            const fields = line.split('\t');
+            if (fields.length !== 2 || (fields[1] !== 'E' && !fields[1].startsWith('x'))) throw new Error('Unexpected Mail output');
+            const id = Buffer.from(fields[0], 'base64').toString('utf8');
+            if (previews.has(id) || !messages.some((message) => message.id === id)) throw new Error('Unexpected Mail output');
+            previews.set(id, fields[1] === 'E' ? null : Buffer.from(fields[1].slice(1), 'base64').toString('utf8'));
+          }
+          for (const message of messages) {
+            message.preview = previews.get(message.id) ?? null;
+            if (message.preview === null) previewError = 'Some previews could not be read; messages may have moved or become unavailable.';
+          }
+        } catch {
+          for (const message of messages) message.preview = null;
+          previewError = 'Unable to read selected message previews; check Mail access or try again.';
+        }
+      }
+      if (previewError) failed++;
+      results.push({ account, messages, total_matches_in_scan: filtered.length, offset, truncated: nextOffset !== null || scanTruncated, next_offset: nextOffset, scan_cursor, scan_limit, next_scan_cursor: scanTruncated ? scan_cursor + scan_limit : null, scan_truncated: scanTruncated, error: previewError });
+    } catch (error) {
       failed++;
-      results.push(`Account ${account}: Unable to read (${e.message.split("\n")[0]})`);
+      const reason = error.code === 'ETIMEDOUT' ? 'Mail request timed out; try a shorter date window.'
+        : error.code === 'ENOENT' ? 'osascript is unavailable; run on macOS.'
+        : error.message === 'Unexpected Mail output' ? 'Mail returned unexpected data.'
+        : 'Unable to read this account; check Mail access and account name.';
+      results.push({ account, messages: [], total_matches_in_scan: null, offset, truncated: false, next_offset: null, scan_cursor, scan_limit, next_scan_cursor: null, scan_truncated: null, error: reason });
     }
   }
-
-  const output =
-    results.join("\n\n") || "No unread or flagged messages found.";
-
   return {
     isError: failed > 0,
-    content: [
-      {
-        type: "text",
-        text:
-          `## Mail Summary\n` +
-          `Checked accounts: ${targetAccounts.join(", ")}\n` +
-          `Window: last ${days_back} days\n\n` +
-          `${output}\n\n` +
-          `## Action Required\n` +
-          `Review messages marked UNREAD: true or FLAGGED: true and flag any needing a response.`,
-      },
-    ],
+    content: [{ type: 'text', text: JSON.stringify({ scope, days_back: all_dates ? null : days_back, accounts: results, pagination: 'Per account, follow next_offset within this scan first, then next_scan_cursor with offset 0. Keep the same filters and scan_limit. Results are sorted only within each scan. Cursors are live inbox positions: mailbox changes can cause skips or repeats.' }) }],
   };
 }
 
 function handleReadCalendar({ days_ahead = 7, today_only = false } = {}) {
   const excluded = CONFIG.calendar.excludedCalendars || [];
-  const daysToFetch = today_only ? 1 : Math.min(days_ahead, 7);
+  const daysToFetch = today_only ? 1 : days_ahead;
 
   // Spawn the Swift EventKit helper. It correctly expands recurring events
   // (which AppleScript cannot) and returns JSON.
   const helperArgs = today_only ? ["--today"] : ["--days", String(daysToFetch)];
 
-  let calendarOutput = "";
+  let events = [];
+  let error = null;
   let failed = false;
   try {
     const stdout = execFileSync(CALENDAR_HELPER, helperArgs, {
@@ -464,62 +554,26 @@ function handleReadCalendar({ days_ahead = 7, today_only = false } = {}) {
 
     if (parsed && parsed.error) {
       failed = true;
-      calendarOutput = `Unable to read calendar: ${parsed.error}`;
-    } else if (Array.isArray(parsed)) {
-      const filtered = parsed.filter((e) => !excluded.includes(e.calendar));
-
-      if (filtered.length === 0) {
-        calendarOutput = "No events found.";
-      } else {
-        // Sort by start time so the day reads chronologically.
-        filtered.sort((a, b) => (a.start_iso < b.start_iso ? -1 : 1));
-
-        calendarOutput = filtered
-          .map((e) => {
-            const lines = [
-              "---",
-              `CALENDAR: ${e.calendar}`,
-              `TITLE: ${e.title}`,
-              `START: ${e.start_human}`,
-              `END: ${e.end_human}`,
-              `ALL DAY: ${e.all_day}`,
-            ];
-            if (e.is_recurring) lines.push("RECURRING: true");
-            if (e.location) {
-              lines.push(`LOCATION: ${e.location.replace(/\n/g, ", ")}`);
-            }
-            return lines.join("\n");
-          })
-          .join("\n");
-      }
+      error = `Unable to read calendar: ${parsed.error}`;
+    } else if (Array.isArray(parsed) && parsed.every((event) => event && typeof event.id === "string")) {
+      events = parsed.filter((e) => !excluded.includes(e.calendar)).map(({ id, calendar, title, start_iso, end_iso, start_human, end_human, all_day, is_recurring, location }) => ({ id, calendar, title, start_iso, end_iso, start_human, end_human, all_day, is_recurring, location }));
+      events.sort((a, b) => String(a.start_iso).localeCompare(String(b.start_iso)));
     } else {
       failed = true;
-      calendarOutput = "Unable to read calendar: unexpected helper output";
+      error = "Unable to read calendar: unexpected helper output. Rebuild with ./build.sh and retry.";
     }
   } catch (e) {
     failed = true;
-    calendarOutput = `Unable to read calendar (helper failed): ${helperError(e)}`;
+    error = `Unable to read calendar (helper failed): ${helperError(e)}`;
   }
 
   const specialAlerts = checkUpcomingSpecialDates(14);
-  const alertsSection =
-    specialAlerts.length > 0
-      ? `## Upcoming Personal Dates (next 14 days)\n${specialAlerts.join("\n")}`
-      : "## Upcoming Personal Dates\nNothing in the next 14 days.";
-
-  const scope = today_only ? "today only" : `next ${daysToFetch} days`;
-  const excludedNote = excluded.length ? excluded.join(", ") : "(none)";
-
   return {
     isError: failed,
     content: [
       {
         type: "text",
-        text:
-          `## Calendar Events (${scope})\n` +
-          `Excluded: ${excludedNote}\n\n` +
-          `${calendarOutput || "No events found."}\n\n` +
-          `${alertsSection}`,
+        text: JSON.stringify({ days: daysToFetch, window: "From local start of today; end is exclusive", excluded_calendars: excluded, events, special_dates_next_14_days: specialAlerts, error }),
       },
     ],
   };
@@ -533,6 +587,7 @@ function handleSearchPhotos({
   days_back,
   keyword,
   limit = 50,
+  offset = 0,
   list_albums = false,
 } = {}) {
   const helperArgs = list_albums ? ["--list-albums"] : ["--search"];
@@ -542,6 +597,7 @@ function handleSearchPhotos({
     if (typeof days_back === "number") helperArgs.push("--days", String(days_back));
     if (keyword) helperArgs.push("--keyword", keyword);
     helperArgs.push("--limit", String(Math.min(limit, 200)));
+    helperArgs.push("--offset", String(offset));
   }
 
   let text;
@@ -556,30 +612,13 @@ function handleSearchPhotos({
     if (parsed && parsed.error) {
       failed = true;
       text = `Unable to read Photos: ${parsed.error}`;
-    } else if (list_albums) {
-      text =
-        `## Photo Albums\n` +
-        parsed
-          .map((a) => `- ${a.title} — ${a.count} photo${a.count === 1 ? "" : "s"}`)
-          .join("\n");
-    } else if (Array.isArray(parsed)) {
-      text =
-        parsed.length === 0
-          ? "No photos matched those filters."
-          : `## Photo Search Results (${parsed.length})\n` +
-            `These are METADATA ONLY. Pick the best 4-8 ids and call view_photos to see them.\n\n` +
-            parsed
-              .map(
-                (p) =>
-                  `- id: ${p.id}\n  file: ${p.filename} | ${p.orientation} ${p.width}x${p.height}` +
-                  `${p.favorite ? " | ★fav" : ""}` +
-                  `${p.created_human ? `\n  taken: ${p.created_human}` : ""}` +
-                  `${p.lat ? `\n  gps: ${p.lat}, ${p.lon}` : ""}`
-              )
-              .join("\n");
+    } else if (list_albums && Array.isArray(parsed)) {
+      text = JSON.stringify({ albums: parsed });
+    } else if (!list_albums && parsed && Array.isArray(parsed.items) && typeof parsed.has_more === "boolean" && typeof parsed.scan_truncated === "boolean" && parsed.offset === offset && (parsed.next_offset === null || (Number.isInteger(parsed.next_offset) && parsed.next_offset > offset && parsed.next_offset <= 10000))) {
+      text = JSON.stringify({ ...parsed, pagination: "Offsets apply after filters; results may shift when the library changes. A null next_offset with has_more means the 10000 offset limit was reached. If scan_truncated is true, more matches may exist." });
     } else {
       failed = true;
-      text = "Unexpected helper output.";
+      text = "Unexpected helper output. Rebuild the Photos helper with ./build.sh and retry.";
     }
   } catch (e) {
     failed = true;
@@ -833,6 +872,7 @@ rl.on("line", (line) => {
       let result;
       validateArguments(name, args);
       if (name === "read_mail") result = handleReadMail(args);
+      else if (name === "read_mail_body") result = mailBody.handle(args);
       else if (name === "read_calendar") result = handleReadCalendar(args);
       else if (name === "search_photos") result = handleSearchPhotos(args);
       else if (name === "view_photos") result = handleViewPhotos(args);

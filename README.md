@@ -10,7 +10,7 @@ Built for people who juggle **multiple email accounts** and want an assistant th
 
 Most "connect your email/calendar to AI" tools route your data through a hosted service. This one doesn't. The server is a single Node file plus two small Swift helpers, all running under your own macOS user account and permissions. You can read every line of it in a few minutes.
 
-- **Read-only by default.** Four of the five tools only read. The one write tool (`create_note`) is *create-only* — it makes a new note and can't edit, append to, or delete anything.
+- **Read-only by default.** Mail, Calendar, and Photos tools read data. The one write tool (`create_note`) is *create-only* — it makes a new note and can't edit, append to, or delete anything.
 - **No secrets.** There's nothing to configure but your own account names and dates, which live in a gitignored `config.json`.
 - **Auditable.** ~750 lines of Node, zero npm dependencies, two readable Swift files.
 
@@ -18,9 +18,10 @@ Most "connect your email/calendar to AI" tools route your data through a hosted 
 
 | Tool | Access | What it does |
 | --- | --- | --- |
-| `read_mail` | read-only | Unread + flagged messages across one or more Apple Mail accounts (sender, subject, date, preview). |
+| `read_mail` | read-only | Search inboxes including read messages and older mail; filter and page through bounded scans. Defaults to recent unread or flagged messages. |
+| `read_mail_body` | read-only | Retrieve an inbox message's text body in bounded chunks on request. |
 | `read_calendar` | read-only | Upcoming events via EventKit, with recurring events correctly expanded. Also surfaces configured birthdays/anniversaries/holidays within 14 days. |
-| `search_photos` | read-only | Search the Photos library by **metadata only** (album, favorites, date, filename, GPS). No image bytes. Cheap first pass. |
+| `search_photos` | read-only | Search by album, favorites, date or filename; return paginated metadata (including GPS when present), no image bytes. |
 | `view_photos` | read-only | Export a shortlist of specific photos as downscaled JPEGs (to a temp folder) and return them as viewable images. |
 | `create_note` | **create-only** | Make a **new** Apple Note (plain text or light Markdown). Never edits or deletes existing notes. |
 
@@ -94,7 +95,7 @@ macOS controls access through Privacy & Security (TCC). It may attribute a reque
 
 | Tool | Access to grant when prompted | Where to check |
 | --- | --- | --- |
-| `read_mail` | Automation to control Mail | Privacy & Security → Automation |
+| `read_mail`, `read_mail_body` | Automation to control Mail | Privacy & Security → Automation |
 | `read_calendar` | Full calendar access | Privacy & Security → Calendars |
 | `search_photos`, `view_photos` | Photos access | Privacy & Security → Photos |
 | `create_note` | Automation to control Notes | Privacy & Security → Automation |
@@ -159,7 +160,7 @@ claude mcp add local-apple -- node /absolute/path/to/local-apple-mcp/server.js
 Data flows from Apple apps to this local server, then to your MCP client, which may send it to a model provider. `view_photos` uses temporary files, and Apple services may sync or download data as described below.
 
 - **Transport is stdio.** The server exchanges data with the client that launched it. The client may transmit returned mail, events, photo metadata, images, or notes to a model provider; local execution does not prevent that. PhotoKit may download iCloud-only photos if explicitly enabled, and Apple apps can sync through their configured accounts.
-- **Read-only, except one create-only write.** `read_mail`, `read_calendar`, `search_photos`, and `view_photos` cannot change anything. `create_note` can only *add* a new note.
+- **Read-only, except one create-only write.** Mail, Calendar and Photos tools contain no commands to modify their libraries. Mail's read-state behavior when retrieving content still needs verification on macOS. `create_note` can only *add* a new note.
 - **Runs as you.** It has exactly the access your macOS user + the granted TCC permissions allow — nothing more.
 - **Configuration** can contain personal data and is gitignored. It is not encrypted. Photo exports are temporary local files; `create_note` writes to Notes and may sync through the account used by Notes.
 - **Untrusted content:** email and event text can contain instructions intended to manipulate an assistant. Review tool use and approvals in your client, and limit access to other tools where appropriate.
@@ -168,6 +169,7 @@ Data flows from Apple apps to this local server, then to your MCP client, which 
 
 - **macOS only.** It depends on Apple frameworks and AppleScript.
 - **Mail reading uses AppleScript**, which requires the Mail app and can be slow on very large inboxes (tune `days_back`). Account names must match exactly.
+- **Bounded scans.** Mail scans up to 1,000 inbox entries per account per call (100 by default) and provides a cursor for the next slice. Photo search examines at most 20,000 candidates per request. Live data can shift between pages. See [TOOL_REFERENCE.md](TOOL_REFERENCE.md).
 - **Photo scene/keyword search is filename-only.** PhotoKit doesn't expose Apple's on-device scene labels via a public query, so `keyword` matches filenames. For real subject matching, let the model *look* at a shortlist via `view_photos`.
 - **`create_note` can't dedupe.** Because it can't read existing notes, every call makes a new note — it never detects duplicates.
 - **First-run permission prompts** can be finicky; see the permissions section.
@@ -181,6 +183,7 @@ Run `npm test` and `npm run check` for automated checks. See [TESTING.md](TESTIN
 ```
 local-apple-mcp/
 ├── server.js               # the MCP server (Node, no dependencies)
+├── mail-body.js            # on-demand inbox message text retrieval
 ├── doctor.js               # non-interactive setup checks
 ├── TOOL_REFERENCE.md       # tool arguments and limits
 ├── TESTING.md              # automated and opt-in macOS checks

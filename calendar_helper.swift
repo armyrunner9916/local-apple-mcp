@@ -82,6 +82,7 @@ humanFormatter.locale = Locale(identifier: "en_US")
 var output: [[String: Any]] = []
 for event in events {
     output.append([
+        "id":          event.eventIdentifier ?? "",
         "calendar":     event.calendar?.title ?? "",
         "title":        event.title ?? "(untitled)",
         "start_iso":    isoFormatter.string(from: event.startDate),
@@ -90,7 +91,6 @@ for event in events {
         "end_human":    humanFormatter.string(from: event.endDate),
         "all_day":      event.isAllDay,
         "location":     event.location ?? "",
-        "notes":        event.notes ?? "",
         "is_recurring": event.hasRecurrenceRules
     ])
 }
