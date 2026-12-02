@@ -8,16 +8,17 @@ Built for people who juggle **multiple email accounts** and want an assistant th
 
 ## Why local?
 
-Most "connect your email/calendar to AI" tools route your data through a hosted service. This one doesn't. The server is a single Node file plus two small Swift helpers, all running under your own macOS user account and permissions. You can read every line of it in a few minutes.
+The server runs on your Mac as a small set of Node files and two Swift helpers, under your own macOS user account and permissions. Your client and model provider may still process the returned data, as described above.
 
 - **Read-only by default.** Mail, Calendar, and Photos tools read data. The one write tool (`create_note`) is *create-only* — it makes a new note and can't edit, append to, or delete anything.
 - **No secrets.** There's nothing to configure but your own account names and dates, which live in a gitignored `config.json`.
-- **Auditable.** ~750 lines of Node, zero npm dependencies, two readable Swift files.
+- **Auditable.** Readable Node and Swift source, with zero npm dependencies.
 
 ## Tools
 
 | Tool | Access | What it does |
 | --- | --- | --- |
+| `daily_briefing` | read-only | Gather bounded Calendar and/or Mail metadata with explicit source selection and references. |
 | `read_mail` | read-only | Search inboxes including read messages and older mail; filter and page through bounded scans. Defaults to recent unread or flagged messages. |
 | `read_mail_body` | read-only | Retrieve an inbox message's text body in bounded chunks on request. |
 | `read_calendar` | read-only | Upcoming events via EventKit, with recurring events correctly expanded. Also surfaces configured birthdays/anniversaries/holidays within 14 days. |
@@ -26,6 +27,8 @@ Most "connect your email/calendar to AI" tools route your data through a hosted 
 | `create_note` | **create-only** | Make a **new** Apple Note (plain text or light Markdown). Never edits or deletes existing notes. |
 
 See [TOOL_REFERENCE.md](TOOL_REFERENCE.md) for arguments, defaults, limits, and example calls.
+
+For a walkthrough and an example summary using fictional data, see [DAILY_BRIEFING.md](DAILY_BRIEFING.md).
 
 ## Requirements
 
@@ -160,7 +163,7 @@ claude mcp add local-apple -- node /absolute/path/to/local-apple-mcp/server.js
 Data flows from Apple apps to this local server, then to your MCP client, which may send it to a model provider. `view_photos` uses temporary files, and Apple services may sync or download data as described below.
 
 - **Transport is stdio.** The server exchanges data with the client that launched it. The client may transmit returned mail, events, photo metadata, images, or notes to a model provider; local execution does not prevent that. PhotoKit may download iCloud-only photos if explicitly enabled, and Apple apps can sync through their configured accounts.
-- **Read-only, except one create-only write.** Mail, Calendar and Photos tools contain no commands to modify their libraries. Mail's read-state behavior when retrieving content still needs verification on macOS. `create_note` can only *add* a new note.
+- **Read-only, except one create-only write.** Mail, Calendar and Photos tools contain no commands to modify their libraries. One native Mac test found that an unread message remained unread after a body chunk was retrieved; behavior may differ across accounts or macOS versions. `create_note` can only *add* a new note.
 - **Runs as you.** It has exactly the access your macOS user + the granted TCC permissions allow — nothing more.
 - **Configuration** can contain personal data and is gitignored. It is not encrypted. Photo exports are temporary local files; `create_note` writes to Notes and may sync through the account used by Notes.
 - **Untrusted content:** email and event text can contain instructions intended to manipulate an assistant. Review tool use and approvals in your client, and limit access to other tools where appropriate.
@@ -184,6 +187,8 @@ Run `npm test` and `npm run check` for automated checks. See [TESTING.md](TESTIN
 local-apple-mcp/
 ├── server.js               # the MCP server (Node, no dependencies)
 ├── mail-body.js            # on-demand inbox message text retrieval
+├── daily-briefing.js       # explicitly selected Calendar/Mail briefing data
+├── DAILY_BRIEFING.md       # example briefing workflow
 ├── doctor.js               # non-interactive setup checks
 ├── TOOL_REFERENCE.md       # tool arguments and limits
 ├── TESTING.md              # automated and opt-in macOS checks

@@ -2,6 +2,10 @@
 
 Tools are called through your MCP client. Arguments must be a JSON object, numbers listed below are integers, and unrecognized arguments are rejected. Mail, Calendar, and Photos search return JSON encoded as text for compatibility with older MCP clients; applications parsing the former prose output must update. Tool results can contain private information and may be sent by the client to its model provider. Tool execution errors are marked `isError`; invalid calls return JSON-RPC errors. Multi-account Mail can contain both successful results and account errors.
 
+## daily_briefing
+
+Gather metadata from explicitly selected `calendar` and/or `mail` sources, preserving references, errors and pagination. Mail is limited to recent unread or flagged messages without bodies or previews; special dates require an explicit opt-in. See [DAILY_BRIEFING.md](DAILY_BRIEFING.md) for the full argument guide, a sample call, and an illustrative summary.
+
 ## read_mail
 
 By default, reads metadata for recent unread or flagged inbox messages. Set `scope` to `all` and `all_dates` to true to include read messages and older mail. Search covers each account's INBOX, not Sent, Archive or other mailboxes. Results are deduplicated by Mail's local message ID within each account and inbox, then sorted newest first within each scan slice; ordering is not global across slices. Dates use Mail's local display format, not ISO 8601. Previews are opt-in for the selected result page; requesting one may cause Mail to load the full message body or contact its provider.
@@ -27,7 +31,7 @@ Example arguments for all dates and both read and unread messages: `{"accounts":
 
 ## read_mail_body
 
-Fetches the text content of one INBOX message identified by `account` and local `id` returned from `read_mail`. This is an explicit read that may send the body to the MCP client and its model provider. Attachments and raw MIME are not returned. Mail may materialize the full message or contact its provider before returning a chunk; the tool limits output, not Mail's memory or network activity. Whether reading content changes Mail's read state is unverified and should be tested on a Mac.
+Fetches the text content of one INBOX message identified by `account` and local `id` returned from `read_mail`. This is an explicit read that may send the body to the MCP client and its model provider. Attachments and raw MIME are not returned. Mail may materialize the full message or contact its provider before returning a chunk; the tool limits output, not Mail's memory or network activity. In one native Mac test an unread message remained unread after a chunk was retrieved; behavior may vary by account or system.
 
 | Argument | Default | Allowed values |
 | --- | --- | --- |
@@ -35,7 +39,7 @@ Fetches the text content of one INBOX message identified by `account` and local 
 | `max_chars` | 100000 | 1–100000 AppleScript characters per chunk |
 | `offset` | 0 | 0–2147483647 AppleScript character position |
 
-Use `next_offset` while `has_more` is true to retrieve later chunks; a null next offset with `has_more: true` means the offset ceiling was reached. These are live reads; a moved, deleted or changed message may fail or yield different text between calls. Unicode character indexing and read-state behavior require native verification.
+Use `next_offset` while `has_more` is true to retrieve later chunks; a null next offset with `has_more: true` means the offset ceiling was reached. These are live reads; a moved, deleted or changed message may fail or yield different text between calls. Unicode indexing at chunk boundaries remains unverified on macOS.
 
 ## read_calendar
 

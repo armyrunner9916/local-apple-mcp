@@ -6,7 +6,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check doctor.js && node --check mail-body.js",
+    "check": "node --check server.js && node --check doctor.js && node --check mail-body.js && node --check daily-briefing.js",
     "doctor": "node doctor.js",
     "test": "node --test test/*.test.js",
     "build": "./build.sh"

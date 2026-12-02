@@ -11,6 +11,7 @@ function setup(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.copyFileSync(path.join(__dirname, '..', 'server.js'), path.join(dir, 'server.js'));
   fs.copyFileSync(path.join(__dirname, '..', 'mail-body.js'), path.join(dir, 'mail-body.js'));
+  fs.copyFileSync(path.join(__dirname, '..', 'daily-briefing.js'), path.join(dir, 'daily-briefing.js'));
   const bin = path.join(dir, 'bin'); fs.mkdirSync(bin);
   const source = `#!/usr/bin/env node
 const fs = require('fs');

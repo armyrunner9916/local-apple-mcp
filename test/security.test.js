@@ -10,6 +10,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.copyFileSync(path.join(__dirname, '..', 'server.js'), path.join(dir, 'server.js'));
   fs.copyFileSync(path.join(__dirname, '..', 'mail-body.js'), path.join(dir, 'mail-body.js'));
+  fs.copyFileSync(path.join(__dirname, '..', 'daily-briefing.js'), path.join(dir, 'daily-briefing.js'));
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'osascript'), '#!/usr/bin/env node\nrequire("fs").writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));\n', { mode: 0o755 });
@@ -63,5 +64,5 @@ test('malformed tool call does not terminate the server', (t) => {
   assert.equal(p.status, 0, p.stderr);
   const results = p.stdout.trim().split('\n').map(JSON.parse);
   assert.ok(results[0].error);
-  assert.equal(results[1].result.tools.length, 6);
+  assert.equal(results[1].result.tools.length, 7);
 });
