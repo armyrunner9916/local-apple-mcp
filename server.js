@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * local-apple-mcp — a local, offline MCP server for Apple apps on macOS.
+ * local-apple-mcp — a locally running MCP server for Apple apps on macOS.
  *
- * Runs on your Mac only. No internet, no external APIs, no API keys.
- * Everything happens through Apple's own frameworks (EventKit, PhotoKit) and
- * AppleScript on the machine you run it on.
+ * Runs on your Mac using Apple frameworks and AppleScript, without API keys.
+ * The MCP client may send results to a remote model provider; Apple services may
+ * sync data or download iCloud assets when explicitly requested.
  *
  * Tools:
  *   read_mail       (read-only)   Apple Mail — unread + flagged messages
@@ -20,10 +20,11 @@
  * contains none of your data.
  */
 
-const { execSync, execFileSync } = require("child_process");
+const { execFileSync } = require("child_process");
 const readline = require("readline");
 const path = require("path");
 const fs = require("fs");
+const os = require("os");
 
 const CALENDAR_HELPER = path.join(__dirname, "calendar_helper");
 const PHOTOS_HELPER = path.join(__dirname, "photos_helper");
@@ -69,18 +70,11 @@ const CONFIG = loadConfig();
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-function runOsascript(script, timeoutMs = 20000) {
-  // Pass script via heredoc so we don't have to escape quotes.
-  return execSync(`osascript << 'APPLESCRIPT'\n${script}\nAPPLESCRIPT`, {
+function runOsascript(script, args = [], timeoutMs = 20000) {
+  return execFileSync("osascript", ["-e", script, ...args.map(String)], {
     encoding: "utf8",
     timeout: timeoutMs,
   }).trim();
-}
-
-// Escape a value that will sit inside an AppleScript "..." string literal.
-// AppleScript string literals only need backslash and double-quote escaped.
-function escapeAppleScriptString(s) {
-  return String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
 // ── Special dates (all driven by config.specialDates) ───────────────────────────
@@ -264,7 +258,7 @@ const TOOLS = [
   {
     name: "view_photos",
     description:
-      "Export a SHORTLIST of specific photos (by id from search_photos) as downscaled JPEGs and return them as viewable images. Pulls from iCloud if needed. Exports to a temp folder on disk — never written back into the Photos library. Request 3-4 ids per call: a single tool result is capped near 1MB, so extras that don't fit are skipped and reported for a follow-up call. Default max dimension 640px (enough to judge composition, color, and subject).",
+      "Export a shortlist of photos as downscaled JPEGs. iCloud downloads are disabled unless allow_icloud_download is true. Temporary copies are removed after the call. Request 3-4 ids per call.",
     inputSchema: {
       type: "object",
       properties: {
@@ -276,6 +270,10 @@ const TOOLS = [
         max_dim: {
           type: "number",
           description: "Longest-edge pixel cap (default 640).",
+        },
+        allow_icloud_download: {
+          type: "boolean",
+          description: "Allow PhotoKit to download iCloud-only photos (default false).",
         },
       },
       required: ["ids"],
@@ -298,11 +296,55 @@ const TOOLS = [
   },
 ];
 
+// Validate at runtime: tool schemas are hints to clients, not a security boundary.
+const INTEGER_LIMITS = {
+  read_mail: { max_messages: [1, 100], days_back: [1, 3650] },
+  read_calendar: { days_ahead: [1, 7] },
+  search_photos: { days_back: [1, 36500], limit: [1, 200] },
+  view_photos: { max_dim: [64, 2048] },
+};
+
+for (const tool of TOOLS) {
+  for (const [key, [minimum, maximum]] of Object.entries(INTEGER_LIMITS[tool.name] || {})) {
+    Object.assign(tool.inputSchema.properties[key], { type: "integer", minimum, maximum });
+  }
+}
+
+function validateArguments(name, args) {
+  const tool = TOOLS.find((item) => item.name === name);
+  if (!tool) throw new Error(`Unknown tool: ${name}`);
+  if (args === undefined) args = {};
+  if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Arguments must be an object");
+  for (const required of tool.inputSchema.required || []) {
+    if (!(required in args)) throw new Error(`Missing required argument: ${required}`);
+  }
+  for (const [key, value] of Object.entries(args)) {
+    const schema = tool.inputSchema.properties[key];
+    if (!schema) throw new Error(`Unknown argument: ${key}`);
+    if (schema.type === "array") {
+      if (!Array.isArray(value) || value.length > 100 || value.some((v) => typeof v !== "string" || !v.length || v.includes("\0")))
+        throw new Error(`${key} must be an array of at most 100 nonempty strings without NUL`);
+      if (key === "ids" && (!value.length || value.some((v) => v.startsWith("--"))))
+        throw new Error("ids must contain photo identifiers, not flags");
+    } else if ((schema.type === "integer" ? typeof value !== "number" : typeof value !== schema.type) || (schema.type === "string" && value.includes("\0"))) {
+      throw new Error(`Invalid ${key}: expected ${schema.type} without NUL`);
+    }
+    const bounds = INTEGER_LIMITS[name]?.[key];
+    if (bounds && (!Number.isInteger(value) || value < bounds[0] || value > bounds[1]))
+      throw new Error(`${key} must be an integer between ${bounds[0]} and ${bounds[1]}`);
+  }
+  return args;
+}
+
 // ── Tool Handlers ─────────────────────────────────────────────────────────────
 
 function handleReadMail({ max_messages = 10, accounts, days_back = 30 } = {}) {
   const targetAccounts =
     accounts && accounts.length ? accounts : CONFIG.mail.accounts;
+
+  if (!Array.isArray(targetAccounts) || targetAccounts.some((a) => typeof a !== "string" || !a.length || a.includes("\0"))) {
+    throw new Error("Configured mail accounts must be nonempty strings without NUL");
+  }
 
   if (!targetAccounts || targetAccounts.length === 0) {
     return {
@@ -321,20 +363,23 @@ function handleReadMail({ max_messages = 10, accounts, days_back = 30 } = {}) {
   const results = [];
 
   for (const account of targetAccounts) {
-    const acct = escapeAppleScriptString(account);
     const script = `
+on run argv
+  set acctName to item 1 of argv
+  set daysBack to (item 2 of argv) as integer
+  set maxMessages to (item 3 of argv) as integer
 tell application "Mail"
   launch
   set output to ""
-  set acct to account "${acct}"
+  set acct to account acctName
   set inboxRef to mailbox "INBOX" of acct
-  set cutoffDate to (current date) - (${days_back} * days)
+  set cutoffDate to (current date) - (daysBack * days)
   set unreadMessages to (messages of inboxRef whose read status is false and date received > cutoffDate)
   set flaggedMessages to (messages of inboxRef whose flagged status is true and date received > cutoffDate)
   set allMessages to unreadMessages & flaggedMessages
   set msgCount to 0
   repeat with m in allMessages
-    if msgCount >= ${max_messages} then exit repeat
+    if msgCount >= maxMessages then exit repeat
     set msgCount to msgCount + 1
     set msgSender to sender of m
     set msgSubject to subject of m
@@ -346,7 +391,7 @@ tell application "Mail"
       set preview to (text 1 thru 200 of preview) & "..."
     end if
     set output to output & "---" & linefeed
-    set output to output & "ACCOUNT: ${acct}" & linefeed
+    set output to output & "ACCOUNT: " & acctName & linefeed
     set output to output & "FROM: " & msgSender & linefeed
     set output to output & "SUBJECT: " & msgSubject & linefeed
     set output to output & "DATE: " & msgDate & linefeed
@@ -355,13 +400,14 @@ tell application "Mail"
     set output to output & "PREVIEW: " & preview & linefeed
   end repeat
   if output is "" then
-    return "Account ${acct}: no unread or flagged messages in the last ${days_back} days."
+    return "Account " & acctName & ": no unread or flagged messages in the last " & daysBack & " days."
   end if
   return output
-end tell`;
+end tell
+end run`;
 
     try {
-      const result = runOsascript(script, 20000);
+      const result = runOsascript(script, [account, days_back, max_messages], 20000);
       if (result) results.push(result);
     } catch (e) {
       results.push(`Account ${account}: Unable to read (${e.message.split("\n")[0]})`);
@@ -526,17 +572,20 @@ function handleSearchPhotos({
   return { content: [{ type: "text", text }] };
 }
 
-function handleViewPhotos({ ids, max_dim = 640 } = {}) {
+function handleViewPhotos({ ids, max_dim = 640, allow_icloud_download = false } = {}) {
   if (!ids || !ids.length) {
     return { content: [{ type: "text", text: "No photo ids provided." }] };
   }
-  const helperArgs = ["--export", "--ids", ...ids, "--max-dim", String(max_dim)];
+  let tempDir;
 
   // The client caps a single tool result near 1MB. base64 inflates bytes ~33%,
   // so we budget against the encoded size and stop before we blow the ceiling.
   const SIZE_BUDGET = 900 * 1024; // ~900KB of base64, leaving headroom for JSON.
 
   try {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "local-apple-mcp-"));
+    const helperArgs = ["--export", "--ids", ...ids, "--max-dim", String(max_dim), "--out", tempDir];
+    if (allow_icloud_download) helperArgs.push("--allow-icloud-download");
     const stdout = execFileSync(PHOTOS_HELPER, helperArgs, {
       encoding: "utf8",
       timeout: 120000,
@@ -570,7 +619,7 @@ function handleViewPhotos({ ids, max_dim = 640 } = {}) {
           });
         }
       } else {
-        content.push({ type: "text", text: `Export failed for ${item.id}` });
+        content.push({ type: "text", text: `Export failed for ${item.id}${item.error ? `: ${item.error}` : ""}` });
       }
     }
 
@@ -595,6 +644,8 @@ function handleViewPhotos({ ids, max_dim = 640 } = {}) {
         },
       ],
     };
+  } finally {
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
 
@@ -743,9 +794,13 @@ rl.on("line", (line) => {
   } else if (method === "tools/list") {
     send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
   } else if (method === "tools/call") {
-    const { name, arguments: args } = params;
     try {
+      if (!params || typeof params !== "object" || Array.isArray(params) || typeof params.name !== "string") {
+        throw new Error("tools/call requires params with a tool name");
+      }
+      const { name, arguments: args } = params;
       let result;
+      validateArguments(name, args);
       if (name === "read_mail") result = handleReadMail(args);
       else if (name === "read_calendar") result = handleReadCalendar(args);
       else if (name === "search_photos") result = handleSearchPhotos(args);
