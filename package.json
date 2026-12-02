@@ -1,12 +1,13 @@
 {
   "name": "local-apple-mcp",
   "version": "1.0.0",
-  "description": "A local, offline MCP server that gives Claude (or any MCP client) read-only access to Apple Mail, Calendar, and Photos on macOS, plus a create-only Apple Notes tool. No cloud, no API keys, no dependencies.",
+  "description": "A locally running MCP server for read-only Apple Mail, Calendar, and Photos access and create-only Notes on macOS.",
   "main": "server.js",
   "type": "commonjs",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js",
+    "check": "node --check server.js && node --check doctor.js",
+    "doctor": "node doctor.js",
     "test": "node --test test/*.test.js",
     "build": "./build.sh"
   },

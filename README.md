@@ -24,28 +24,33 @@ Most "connect your email/calendar to AI" tools route your data through a hosted 
 | `view_photos` | read-only | Export a shortlist of specific photos as downscaled JPEGs (to a temp folder) and return them as viewable images. |
 | `create_note` | **create-only** | Make a **new** Apple Note (plain text or light Markdown). Never edits or deletes existing notes. |
 
+See [TOOL_REFERENCE.md](TOOL_REFERENCE.md) for arguments, defaults, limits, and example calls.
+
 ## Requirements
 
 - **macOS 14 (Sonoma) or later** — the Calendar helper uses the modern EventKit full-access API.
 - **Node.js 18+** — `node --version` to check. No packages to install.
 - **Xcode Command Line Tools** — provides the `swiftc` compiler used by `build.sh`. Install with `xcode-select --install`.
-- An MCP client, e.g. **Claude Desktop** or **Claude Code**.
+- An MCP client, e.g. **Codex CLI**, **Claude Desktop**, or **Claude Code**.
 
-## Install
+## Quick start
+
+Run these commands in Terminal on the Mac that has your Apple apps and data:
 
 ```bash
 git clone https://github.com/armyrunner9916/local-apple-mcp.git
 cd local-apple-mcp
 
-# 1. Build the two Swift helpers (compiles calendar_helper + photos_helper)
 ./build.sh
-
-# 2. Create your config from the template
 cp config.example.json config.json
-# then edit config.json (see "Configuration" below)
+npm run doctor
 ```
 
-There is no `npm install` — the server has no dependencies.
+There is no `npm install` — the server has no dependencies. Edit `config.json`: replace the example accounts with the exact names from Mail settings and remove or change the sample personal dates. Then [connect your client](#wiring-it-into-your-mcp-client). If you only need Calendar or Photos, an empty `mail.accounts` array is fine.
+
+After connecting, restart the client or start a new session and try: **“What is on my calendar today?”** Allow the Calendar access prompt if macOS shows one. You should see today's events or a message that none were found. For Mail, try asking for unread messages after configuring your account names. `npm run doctor` checks the local setup; see [Troubleshooting](#troubleshooting) if a check or tool fails.
+
+The doctor checks the operating system, Node version, helper files, and configuration without running Apple apps, reading Apple data, or requesting permissions. It exits with status 1 for failed checks; warnings do not cause failure. It cannot verify macOS version, TCC permissions, account access, or client connectivity. Test those from the client you plan to use.
 
 ## Configuration
 
@@ -83,18 +88,18 @@ All of your personal settings live in `config.json` (which is gitignored, so it 
 
 If `config.json` is missing, the server still runs on sensible defaults (Mail simply reports that no accounts are configured).
 
-## Granting macOS permissions (the important part)
+## Granting macOS permissions
 
-macOS gates access to Mail, Calendar, and Photos behind its privacy system (TCC). The **process that launches the MCP server** — your MCP client (Claude Desktop, Claude Code, or the terminal you run it from) — is what needs permission. This is where most setup problems happen, so do this carefully.
+macOS controls access through Privacy & Security (TCC). It may attribute a request to the launching app, Terminal, a helper, or another process depending on how the client starts the server. A permission that works in Terminal does not necessarily apply to a desktop client. Run the tool from the client you intend to use, allow any relevant prompt, and check the process actually listed in **System Settings → Privacy & Security**.
 
-The first time each tool runs, macOS should prompt. If it doesn't, or you denied it, grant access manually in **System Settings → Privacy & Security**:
+| Tool | Access to grant when prompted | Where to check |
+| --- | --- | --- |
+| `read_mail` | Automation to control Mail | Privacy & Security → Automation |
+| `read_calendar` | Full calendar access | Privacy & Security → Calendars |
+| `search_photos`, `view_photos` | Photos access | Privacy & Security → Photos |
+| `create_note` | Automation to control Notes | Privacy & Security → Automation |
 
-1. **Full Disk Access** — add and enable your MCP client (or terminal app). This is the most reliable way to let it read the Mail store. *(System Settings → Privacy & Security → Full Disk Access.)*
-2. **Calendars → Full Access** — enable your MCP client. Required for `read_calendar`.
-3. **Photos** — enable your MCP client. See the note below on why this asks for "Full Access."
-4. **Automation** — the first `create_note` (and Mail read) may pop an Automation prompt to control **Mail** / **Notes**. Allow it. *(System Settings → Privacy & Security → Automation.)*
-
-After changing any of these, **fully quit and reopen your MCP client** so it picks up the new grant.
+Mail uses AppleScript; Full Disk Access is not a blanket prerequisite for these tools. macOS may prompt only when a tool first requests access. If permission was denied, change the entry macOS shows in the relevant settings panel, fully quit and reopen the client, and retry. Photos settings generally list apps after they request access; there may be no control to manually add a client. See [Troubleshooting](#troubleshooting) if no prompt or entry appears.
 
 ### Why Photos asks for "Full Access" even though this is read-only
 
@@ -103,6 +108,17 @@ Apple's PhotoKit exposes only **two** permission levels: *"Add Photos Only"* and
 This server never writes to your Photos library. `search_photos` reads metadata; `view_photos` exports downscaled copies to a private temporary folder, then removes it after the call. An abrupt termination may leave copies behind in your system temporary directory. No asset is created, edited, or deleted (see [`photos_helper.swift`](photos_helper.swift)). iCloud-only photos are not downloaded by default; `view_photos` can opt in with `allow_icloud_download: true`. The permission label is Apple's; the behavior is read-only.
 
 ## Wiring it into your MCP client
+
+### Codex CLI
+
+In Terminal on your Mac, from the repository directory:
+
+```bash
+codex mcp add local-apple -- "$(command -v node)" "$PWD/server.js"
+codex mcp list
+```
+
+Start a new Codex CLI session and ask for today's calendar. The command records absolute paths; if you move the checkout or Node installation, update the server registration. The Terminal-launched CLI path has been exercised; a desktop app may be attributed different macOS permissions, particularly for Photos. Confirm access from the specific client you plan to use.
 
 ### Claude Desktop
 
@@ -129,7 +145,18 @@ Use the **absolute** path to `server.js`. Restart Claude Desktop, and the tools 
 claude mcp add local-apple -- node /absolute/path/to/local-apple-mcp/server.js
 ```
 
+## Troubleshooting
+
+- **Client cannot start the server / `node` not found:** use an absolute Node path (`command -v node` in Terminal) and the absolute path to `server.js` in your client configuration. A desktop app's PATH may differ from Terminal's. Restart the client after changing its configuration.
+- **Helper missing or cannot be run:** run `./build.sh` on the Mac and check for errors. Install the Xcode Command Line Tools with `xcode-select --install` if `swiftc` is missing. Run `npm run doctor` for local setup checks.
+- **Mail account not found:** confirm the account name exactly matches Mail → Settings → Accounts, and that it appears in `config.json`. Check the Automation setting for the app macOS identifies. An empty account list means there is nothing to query.
+- **Calendar or Photos access denied:** invoke the tool from the intended client, check the entry macOS identifies under Privacy & Security, and reopen the client after changing access. A Terminal grant may not apply to a desktop app. If Photos does not list the client, run a Photos tool to request access; macOS may not provide a manual add button. If no prompt or entry appears, check the client and system logs for the responsible process rather than granting unrelated permissions.
+- **Photo is only in iCloud:** downloads are off by default. Passing `allow_icloud_download: true` to `view_photos` permits PhotoKit to download an unavailable asset, which can use the network. A cached local rendition may still be available with downloads disabled. The behavior with a confirmed uncached iCloud-only asset remains unverified.
+- **No events or photos appear:** check that the right account/library is signed in and available on this Mac, that excluded calendars or search filters are not hiding the result, and that the relevant permission was granted. See [TESTING.md](TESTING.md) for an opt-in native integration checklist.
+
 ## Security model
+
+Data flows from Apple apps to this local server, then to your MCP client, which may send it to a model provider. `view_photos` uses temporary files, and Apple services may sync or download data as described below.
 
 - **Transport is stdio.** The server exchanges data with the client that launched it. The client may transmit returned mail, events, photo metadata, images, or notes to a model provider; local execution does not prevent that. PhotoKit may download iCloud-only photos if explicitly enabled, and Apple apps can sync through their configured accounts.
 - **Read-only, except one create-only write.** `read_mail`, `read_calendar`, `search_photos`, and `view_photos` cannot change anything. `create_note` can only *add* a new note.
@@ -154,6 +181,9 @@ Run `npm test` and `npm run check` for automated checks. See [TESTING.md](TESTIN
 ```
 local-apple-mcp/
 ├── server.js               # the MCP server (Node, no dependencies)
+├── doctor.js               # non-interactive setup checks
+├── TOOL_REFERENCE.md       # tool arguments and limits
+├── TESTING.md              # automated and opt-in macOS checks
 ├── config.example.json     # copy to config.json and fill in
 ├── calendar_helper.swift   # EventKit helper (build with ./build.sh)
 ├── photos_helper.swift     # PhotoKit helper (build with ./build.sh)
