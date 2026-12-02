@@ -31,7 +31,7 @@ test('calendar output preserves IDs and ISO times without exposing event notes',
 });
 test('photo pagination is forwarded and structured, including zero latitude', (t) => {
   const root = fixture(t);
-  fs.writeFileSync(path.join(root,'photos_helper'), `#!/usr/bin/env node\nconst a=process.argv.slice(2); console.log(JSON.stringify({items:[{id:'photo',lat:0,lon:0}],offset:Number(a[a.indexOf('--offset')+1]),next_offset:3,has_more:true}));\n`, {mode:0o755});
+  fs.writeFileSync(path.join(root,'photos_helper'), `#!/usr/bin/env node\nconst a=process.argv.slice(2); console.log(JSON.stringify({items:[{id:'photo',lat:0,lon:0}],offset:Number(a[a.indexOf('--offset')+1]),next_offset:3,has_more:true,scan_truncated:false}));\n`, {mode:0o755});
   const result = call(root, 'search_photos', { limit:1, offset:2 });
   assert.equal(result.result.isError, false);
   const data = JSON.parse(result.result.content[0].text);
@@ -39,4 +39,15 @@ test('photo pagination is forwarded and structured, including zero latitude', (t
   assert.equal(data.offset, 2);
   assert.equal(data.next_offset, 3);
   assert.equal(data.has_more, true);
+});
+
+test('stale helpers missing required result fields prompt a rebuild', (t) => {
+  const root = fixture(t);
+  fs.writeFileSync(path.join(root,'photos_helper'), '#!/usr/bin/env node\nconsole.log(JSON.stringify({items:[],offset:0,next_offset:null,has_more:false}));\n', {mode:0o755});
+  fs.writeFileSync(path.join(root,'calendar_helper'), '#!/usr/bin/env node\nconsole.log(JSON.stringify([{title:"Old event"}]));\n', {mode:0o755});
+  for (const [name,args] of [['search_photos',{}],['read_calendar',{}]]) {
+    const result=call(root,name,args).result;
+    assert.equal(result.isError,true);
+    assert.match(result.content[0].text,/Rebuild/);
+  }
 });

@@ -533,12 +533,12 @@ function handleReadCalendar({ days_ahead = 7, today_only = false } = {}) {
     if (parsed && parsed.error) {
       failed = true;
       error = `Unable to read calendar: ${parsed.error}`;
-    } else if (Array.isArray(parsed)) {
+    } else if (Array.isArray(parsed) && parsed.every((event) => event && typeof event.id === "string")) {
       events = parsed.filter((e) => !excluded.includes(e.calendar)).map(({ id, calendar, title, start_iso, end_iso, start_human, end_human, all_day, is_recurring, location }) => ({ id, calendar, title, start_iso, end_iso, start_human, end_human, all_day, is_recurring, location }));
       events.sort((a, b) => String(a.start_iso).localeCompare(String(b.start_iso)));
     } else {
       failed = true;
-      error = "Unable to read calendar: unexpected helper output";
+      error = "Unable to read calendar: unexpected helper output. Rebuild with ./build.sh and retry.";
     }
   } catch (e) {
     failed = true;
@@ -592,7 +592,7 @@ function handleSearchPhotos({
       text = `Unable to read Photos: ${parsed.error}`;
     } else if (list_albums && Array.isArray(parsed)) {
       text = JSON.stringify({ albums: parsed });
-    } else if (!list_albums && parsed && Array.isArray(parsed.items) && typeof parsed.has_more === "boolean") {
+    } else if (!list_albums && parsed && Array.isArray(parsed.items) && typeof parsed.has_more === "boolean" && typeof parsed.scan_truncated === "boolean" && parsed.offset === offset && (parsed.next_offset === null || (Number.isInteger(parsed.next_offset) && parsed.next_offset > offset && parsed.next_offset <= 10000))) {
       text = JSON.stringify({ ...parsed, pagination: "Offsets apply after filters; results may shift when the library changes. A null next_offset with has_more means the 10000 offset limit was reached. If scan_truncated is true, more matches may exist." });
     } else {
       failed = true;

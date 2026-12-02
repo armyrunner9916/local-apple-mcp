@@ -79,7 +79,7 @@ test('bad JSON does not prevent subsequent valid requests', (t) => {
 
 test('newer clients can see the supported protocol version and a successful tool call', (t) => {
   const dir = fixture(t);
-  fs.writeFileSync(path.join(dir, 'calendar_helper'), '#!/usr/bin/env node\nconsole.log(JSON.stringify([{calendar:"Test",title:"Standup",start_iso:"2026-12-02T09:00:00Z",end_iso:"2026-12-02T09:30:00Z",start_human:"9 AM",end_human:"9:30 AM",all_day:false}]));\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'calendar_helper'), '#!/usr/bin/env node\nconsole.log(JSON.stringify([{id:"event-1",calendar:"Test",title:"Standup",start_iso:"2026-12-02T09:00:00Z",end_iso:"2026-12-02T09:30:00Z",start_human:"9 AM",end_human:"9:30 AM",all_day:false}]));\n', { mode: 0o755 });
   const replies = exchange(dir, [
     request(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } }),
     request(2, 'tools/call', { name: 'read_calendar', arguments: {} }),
