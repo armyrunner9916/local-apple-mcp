@@ -64,7 +64,21 @@ function runDoctor({ root = __dirname, platform = process.platform, nodeVersion 
   const configPath = path.join(root, 'config.json');
   try {
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    check(configIsValid(config), 'config.json has valid JSON and recognized field types', 'check config.example.json');
+    const valid = configIsValid(config);
+    check(valid, 'config.json has valid JSON and recognized field types', 'check config.example.json');
+    if (valid) {
+      if (!config.mail?.accounts?.length) lines.push('WARN: Mail accounts are not configured; set mail.accounts in config.json to use read_mail.');
+      const allowed = {
+        '': ['mail', 'calendar', 'notes', 'specialDates'],
+        mail: ['accounts'], calendar: ['excludedCalendars'],
+        notes: ['defaultFolder', 'scriptsFolder'],
+        specialDates: ['birthdays', 'anniversaries', 'holidays'],
+      };
+      if (Object.keys(config).some((key) => !allowed[''].includes(key)) ||
+          Object.keys(allowed).filter(Boolean).some((section) => config[section] && Object.keys(config[section]).some((key) => !allowed[section].includes(key)))) {
+        lines.push('WARN: config.json contains unrecognized fields; compare its keys with config.example.json.');
+      }
+    }
   } catch (error) {
     if (error.code === 'ENOENT') {
       lines.push('INFO: config.json not found; defaults apply and Mail accounts are not configured.');

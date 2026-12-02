@@ -1,6 +1,6 @@
 # Tool reference
 
-Tools are called through your MCP client. Arguments must be a JSON object, numbers listed below are integers, and unrecognized arguments are rejected. Tool results can contain private information and may be sent by the client to its model provider. Tool errors are marked `isError`, although multi-account Mail can contain both successful results and account errors.
+Tools are called through your MCP client. Arguments must be a JSON object, numbers listed below are integers, and unrecognized arguments are rejected. Tool results can contain private information and may be sent by the client to its model provider. Tool execution errors are marked `isError`; invalid calls return JSON-RPC errors. Multi-account Mail can contain both successful results and account errors.
 
 ## read_mail
 

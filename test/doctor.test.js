@@ -61,7 +61,17 @@ test('partial configuration uses defaults and newer helper source produces a war
   fs.utimesSync(source, future, future);
   const result = run(root);
   assert.equal(result.exitCode, 0);
+  assert.match(result.lines.join('\n'), /Mail accounts are not configured/);
   assert.match(result.lines.join('\n'), /WARN: calendar_helper may be out of date/);
+});
+
+test('unknown fields are reported without revealing names or values', (t) => {
+  const root = fixture(t);
+  fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ mail: { account: 'PRIVATE-ACCOUNT' }, 'PRIVATE-KEY': 'value' }));
+  const result = run(root);
+  assert.equal(result.exitCode, 0);
+  assert.match(result.lines.join('\n'), /unrecognized fields/);
+  assert.ok(!result.lines.join('\n').includes('PRIVATE-'));
 });
 
 test('CLI returns a failure exit status when prerequisites are missing', (t) => {
