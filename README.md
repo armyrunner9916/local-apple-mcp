@@ -30,6 +30,8 @@ See [TOOL_REFERENCE.md](TOOL_REFERENCE.md) for arguments, defaults, limits, and 
 
 For a walkthrough and an example summary using fictional data, see [DAILY_BRIEFING.md](DAILY_BRIEFING.md).
 
+For a record of the December 2026 improvements, see [CHANGE_NOTES.txt](CHANGE_NOTES.txt).
+
 ## Requirements
 
 - **macOS 14 (Sonoma) or later** — the Calendar helper uses the modern EventKit full-access API.
