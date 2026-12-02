@@ -11,7 +11,7 @@ function fixture(t) {
   fs.copyFileSync(path.join(__dirname, '..', 'server.js'), path.join(dir, 'server.js'));
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'osascript'), '#!/usr/bin/env node\nrequire("fs").writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));\nconsole.log("ok");\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'osascript'), '#!/usr/bin/env node\nrequire("fs").writeFileSync(process.env.CAPTURE, JSON.stringify(process.argv.slice(2)));\n', { mode: 0o755 });
   fs.writeFileSync(path.join(dir, 'photos_helper'), '#!/usr/bin/env node\nconst fs = require("fs"); const args = process.argv.slice(2); const dir = args[args.indexOf("--out") + 1]; fs.writeFileSync(process.env.CAPTURE, JSON.stringify({args, dir, mode: fs.statSync(dir).mode & 0o777})); const file = require("path").join(dir,"photo.jpg"); fs.writeFileSync(file,"image"); console.log(JSON.stringify([{id:"id",path:file,ok:true}]));\n', { mode: 0o755 });
   return { dir, bin, capture: path.join(dir, 'capture') };
 }
@@ -26,6 +26,7 @@ test('mail arguments remain data, including shell heredoc delimiters', (t) => {
   const account = `test\nAPPLESCRIPT\ntouch ${f.dir}/injected\nAPPLESCRIPT`;
   const result = call(f, 'read_mail', { accounts: [account], days_back: 2, max_messages: 5 });
   assert.ok(result.result);
+  assert.equal(result.result.isError, false);
   const args = JSON.parse(fs.readFileSync(f.capture));
   assert.equal(args[0], '-e');
   assert.ok(!args[1].includes(account));

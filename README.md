@@ -18,9 +18,9 @@ Most "connect your email/calendar to AI" tools route your data through a hosted 
 
 | Tool | Access | What it does |
 | --- | --- | --- |
-| `read_mail` | read-only | Unread + flagged messages across one or more Apple Mail accounts (sender, subject, date, preview). |
+| `read_mail` | read-only | Deduplicated unread or flagged inbox messages across accounts; filter by sender or subject and page through bounded results. |
 | `read_calendar` | read-only | Upcoming events via EventKit, with recurring events correctly expanded. Also surfaces configured birthdays/anniversaries/holidays within 14 days. |
-| `search_photos` | read-only | Search the Photos library by **metadata only** (album, favorites, date, filename, GPS). No image bytes. Cheap first pass. |
+| `search_photos` | read-only | Search by album, favorites, date or filename; return paginated metadata (including GPS when present), no image bytes. |
 | `view_photos` | read-only | Export a shortlist of specific photos as downscaled JPEGs (to a temp folder) and return them as viewable images. |
 | `create_note` | **create-only** | Make a **new** Apple Note (plain text or light Markdown). Never edits or deletes existing notes. |
 
@@ -168,6 +168,7 @@ Data flows from Apple apps to this local server, then to your MCP client, which 
 
 - **macOS only.** It depends on Apple frameworks and AppleScript.
 - **Mail reading uses AppleScript**, which requires the Mail app and can be slow on very large inboxes (tune `days_back`). Account names must match exactly.
+- **Bounded scans.** Mail scans at most 1,000 candidate entries per account, and photo search examines at most 20,000 candidates per request. Results report `scan_truncated` if the limit prevents a complete scan; offset pages can shift as data changes. See [TOOL_REFERENCE.md](TOOL_REFERENCE.md).
 - **Photo scene/keyword search is filename-only.** PhotoKit doesn't expose Apple's on-device scene labels via a public query, so `keyword` matches filenames. For real subject matching, let the model *look* at a shortlist via `view_photos`.
 - **`create_note` can't dedupe.** Because it can't read existing notes, every call makes a new note — it never detects duplicates.
 - **First-run permission prompts** can be finicky; see the permissions section.
