@@ -145,6 +145,10 @@ claude mcp add local-apple -- node /absolute/path/to/local-apple-mcp/server.js
 - **`create_note` can't dedupe.** Because it can't read existing notes, every call makes a new note — it never detects duplicates.
 - **First-run permission prompts** can be finicky; see the permissions section.
 
+## Testing
+
+Run `npm test` and `npm run check` for automated checks. See [TESTING.md](TESTING.md) for the macOS integration checklist and what the automated tests do and do not verify.
+
 ## Project layout
 
 ```
