@@ -77,6 +77,14 @@ function runOsascript(script, args = [], timeoutMs = 20000) {
   }).trim();
 }
 
+function helperError(error) {
+  try {
+    const detail = JSON.parse(String(error.stdout || ""));
+    if (detail && typeof detail.error === "string") return detail.error;
+  } catch { /* Fall back to the process error. */ }
+  return error.message.split("\n")[0].slice(0, 200);
+}
+
 // ── Special dates (all driven by config.specialDates) ───────────────────────────
 
 function getNthSunday(year, month, n) {
@@ -348,6 +356,7 @@ function handleReadMail({ max_messages = 10, accounts, days_back = 30 } = {}) {
 
   if (!targetAccounts || targetAccounts.length === 0) {
     return {
+      isError: true,
       content: [
         {
           type: "text",
@@ -361,6 +370,7 @@ function handleReadMail({ max_messages = 10, accounts, days_back = 30 } = {}) {
   }
 
   const results = [];
+  let failed = 0;
 
   for (const account of targetAccounts) {
     const script = `
@@ -410,6 +420,7 @@ end run`;
       const result = runOsascript(script, [account, days_back, max_messages], 20000);
       if (result) results.push(result);
     } catch (e) {
+      failed++;
       results.push(`Account ${account}: Unable to read (${e.message.split("\n")[0]})`);
     }
   }
@@ -418,6 +429,7 @@ end run`;
     results.join("\n\n") || "No unread or flagged messages found.";
 
   return {
+    isError: failed > 0,
     content: [
       {
         type: "text",
@@ -442,6 +454,7 @@ function handleReadCalendar({ days_ahead = 7, today_only = false } = {}) {
   const helperArgs = today_only ? ["--today"] : ["--days", String(daysToFetch)];
 
   let calendarOutput = "";
+  let failed = false;
   try {
     const stdout = execFileSync(CALENDAR_HELPER, helperArgs, {
       encoding: "utf8",
@@ -450,6 +463,7 @@ function handleReadCalendar({ days_ahead = 7, today_only = false } = {}) {
     const parsed = JSON.parse(stdout);
 
     if (parsed && parsed.error) {
+      failed = true;
       calendarOutput = `Unable to read calendar: ${parsed.error}`;
     } else if (Array.isArray(parsed)) {
       const filtered = parsed.filter((e) => !excluded.includes(e.calendar));
@@ -479,12 +493,12 @@ function handleReadCalendar({ days_ahead = 7, today_only = false } = {}) {
           .join("\n");
       }
     } else {
+      failed = true;
       calendarOutput = "Unable to read calendar: unexpected helper output";
     }
   } catch (e) {
-    calendarOutput = `Unable to read calendar (helper failed): ${e.message
-      .split("\n")[0]
-      .slice(0, 200)}`;
+    failed = true;
+    calendarOutput = `Unable to read calendar (helper failed): ${helperError(e)}`;
   }
 
   const specialAlerts = checkUpcomingSpecialDates(14);
@@ -497,6 +511,7 @@ function handleReadCalendar({ days_ahead = 7, today_only = false } = {}) {
   const excludedNote = excluded.length ? excluded.join(", ") : "(none)";
 
   return {
+    isError: failed,
     content: [
       {
         type: "text",
@@ -530,6 +545,7 @@ function handleSearchPhotos({
   }
 
   let text;
+  let failed = false;
   try {
     const stdout = execFileSync(PHOTOS_HELPER, helperArgs, {
       encoding: "utf8",
@@ -538,6 +554,7 @@ function handleSearchPhotos({
     const parsed = JSON.parse(stdout);
 
     if (parsed && parsed.error) {
+      failed = true;
       text = `Unable to read Photos: ${parsed.error}`;
     } else if (list_albums) {
       text =
@@ -561,15 +578,15 @@ function handleSearchPhotos({
               )
               .join("\n");
     } else {
+      failed = true;
       text = "Unexpected helper output.";
     }
   } catch (e) {
-    text = `Unable to read Photos (helper failed): ${e.message
-      .split("\n")[0]
-      .slice(0, 200)}`;
+    failed = true;
+    text = `Unable to read Photos (helper failed): ${helperError(e)}`;
   }
 
-  return { content: [{ type: "text", text }] };
+  return { isError: failed, content: [{ type: "text", text }] };
 }
 
 function handleViewPhotos({ ids, max_dim = 640, allow_icloud_download = false } = {}) {
@@ -593,12 +610,13 @@ function handleViewPhotos({ ids, max_dim = 640, allow_icloud_download = false } 
     const parsed = JSON.parse(stdout);
 
     if (parsed && parsed.error) {
-      return { content: [{ type: "text", text: `Export failed: ${parsed.error}` }] };
+      return { isError: true, content: [{ type: "text", text: `Export failed: ${parsed.error}` }] };
     }
 
     const content = [];
     let used = 0;
     const skipped = [];
+    let failed = false;
 
     for (const item of parsed) {
       if (item.ok && item.path) {
@@ -613,12 +631,14 @@ function handleViewPhotos({ ids, max_dim = 640, allow_icloud_download = false } 
           content.push({ type: "text", text: `Photo id: ${item.id}` });
           content.push({ type: "image", data: b64, mimeType: "image/jpeg" });
         } catch {
+          failed = true;
           content.push({
             type: "text",
             text: `Could not read exported file for ${item.id}`,
           });
         }
       } else {
+        failed = true;
         content.push({ type: "text", text: `Export failed for ${item.id}${item.error ? `: ${item.error}` : ""}` });
       }
     }
@@ -632,15 +652,17 @@ function handleViewPhotos({ ids, max_dim = 640, allow_icloud_download = false } 
       });
     }
     if (!content.length) {
+      failed = true;
       content.push({ type: "text", text: "No photos could be exported." });
     }
-    return { content };
+    return { isError: failed, content };
   } catch (e) {
     return {
+      isError: true,
       content: [
         {
           type: "text",
-          text: `Export failed: ${e.message.split("\n")[0].slice(0, 200)}`,
+          text: `Export failed: ${helperError(e)}`,
         },
       ],
     };
@@ -723,7 +745,7 @@ function markdownToHtml(body) {
 
 function handleCreateNote({ title, body, folder, markdown } = {}) {
   if (!title || !body) {
-    return { content: [{ type: "text", text: "create_note requires both 'title' and 'body'." }] };
+    return { isError: true, content: [{ type: "text", text: "create_note requires both 'title' and 'body'." }] };
   }
   const folderName = folder || CONFIG.notes.defaultFolder;
   const bodyHtml = markdown
@@ -753,7 +775,7 @@ end run`;
     });
     return { content: [{ type: "text", text: `Created note "${title}" in Notes folder "${folderName}".` }] };
   } catch (e) {
-    return { content: [{ type: "text", text: `Failed to create note: ${e.message.split("\n")[0]}` }] };
+    return { isError: true, content: [{ type: "text", text: `Failed to create note: ${e.message.split("\n")[0]}` }] };
   }
 }
 
@@ -773,10 +795,17 @@ rl.on("line", (line) => {
   try {
     msg = JSON.parse(line);
   } catch {
+    send({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
     return;
   }
 
+  if (!msg || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0" || typeof msg.method !== "string" || (Object.prototype.hasOwnProperty.call(msg, "id") && typeof msg.id !== "string" && !(typeof msg.id === "number" && Number.isInteger(msg.id)))) {
+    send({ jsonrpc: "2.0", id: (msg && typeof msg === "object" && !Array.isArray(msg) && (typeof msg.id === "string" || (typeof msg.id === "number" && Number.isInteger(msg.id)))) ? msg.id : null, error: { code: -32600, message: "Invalid Request" } });
+    return;
+  }
   const { id, method, params } = msg;
+  // Notifications have no id and must never receive a response.
+  if (!Object.prototype.hasOwnProperty.call(msg, "id")) return;
 
   if (method === "initialize") {
     send({
@@ -791,6 +820,8 @@ rl.on("line", (line) => {
         },
       },
     });
+  } else if (method === "ping") {
+    send({ jsonrpc: "2.0", id, result: {} });
   } else if (method === "tools/list") {
     send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
   } else if (method === "tools/call") {
@@ -815,7 +846,7 @@ rl.on("line", (line) => {
       send({
         jsonrpc: "2.0",
         id,
-        error: { code: -32000, message: e.message },
+        error: { code: -32602, message: e.message },
       });
     }
   } else if (method === "notifications/initialized") {
