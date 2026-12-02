@@ -27,6 +27,7 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const mailBody = require("./mail-body");
+const dailyBriefing = require("./daily-briefing");
 
 const CALENDAR_HELPER = path.join(__dirname, "calendar_helper");
 const PHOTOS_HELPER = path.join(__dirname, "photos_helper");
@@ -189,6 +190,7 @@ function checkUpcomingSpecialDates(daysAhead = 14) {
 
 const TOOLS = [
   mailBody.tool,
+  dailyBriefing.dailyBriefingTool,
   {
     name: "read_mail",
     description:
@@ -872,6 +874,7 @@ rl.on("line", (line) => {
       let result;
       validateArguments(name, args);
       if (name === "read_mail") result = handleReadMail(args);
+      else if (name === "daily_briefing") result = dailyBriefing.handleDailyBriefing(args, { readMail: handleReadMail, readCalendar: handleReadCalendar });
       else if (name === "read_mail_body") result = mailBody.handle(args);
       else if (name === "read_calendar") result = handleReadCalendar(args);
       else if (name === "search_photos") result = handleSearchPhotos(args);

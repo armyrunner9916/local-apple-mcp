@@ -10,6 +10,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.copyFileSync(path.join(__dirname, '..', 'server.js'), path.join(root, 'server.js'));
   fs.copyFileSync(path.join(__dirname, '..', 'mail-body.js'), path.join(root, 'mail-body.js'));
+  fs.copyFileSync(path.join(__dirname, '..', 'daily-briefing.js'), path.join(root, 'daily-briefing.js'));
   return root;
 }
 function call(root, name, args) {
@@ -51,4 +52,17 @@ test('stale helpers missing required result fields prompt a rebuild', (t) => {
     assert.equal(result.isError,true);
     assert.match(result.content[0].text,/Rebuild/);
   }
+});
+
+test('briefing is available over MCP and preserves calendar source references', (t) => {
+  const root = fixture(t);
+  const event = {id:'event-7',calendar:'Work',title:'Review',start_iso:'2026-12-02T09:00:00Z',end_iso:'2026-12-02T10:00:00Z',all_day:false,is_recurring:false};
+  fs.writeFileSync(path.join(root,'calendar_helper'), `#!/usr/bin/env node\nconsole.log(${JSON.stringify(JSON.stringify([event]))})\n`, {mode:0o755});
+  const result = call(root, 'daily_briefing', {sources:['calendar']});
+  assert.equal(result.result.isError, false);
+  const data = JSON.parse(result.result.content[0].text);
+  assert.equal(data.sources.calendar.events[0].provenance.id, 'event-7');
+  assert.equal(data.sources.calendar.events[0].provenance.calendar, 'Work');
+  assert.ok(!('mail' in data.sources));
+  assert.ok(!('special_dates_next_14_days' in data.sources.calendar));
 });
