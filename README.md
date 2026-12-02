@@ -1,10 +1,10 @@
 # local-apple-mcp
 
-A **local, offline [MCP](https://modelcontextprotocol.io) server** that lets Claude — or any MCP client — work with your Apple apps on macOS: read across multiple Mail accounts, check your Calendar, find and view Photos, and drop finished notes into Apple Notes.
+A **locally running [MCP](https://modelcontextprotocol.io) server** that lets Claude — or another MCP client — work with your Apple apps on macOS: read across multiple Mail accounts, check your Calendar, find and view Photos, and drop finished notes into Apple Notes.
 
-**Nothing leaves your Mac.** No cloud service, no API keys, no accounts to sign up for, no third-party dependencies. Every tool runs through Apple's own frameworks (EventKit, PhotoKit) and AppleScript on the machine you run it on.
+The server runs locally and has no server-side cloud service, API keys, or third-party dependencies. It accesses Apple's frameworks and apps on your Mac. **Tool results are sent to your MCP client, which may send them to a remote AI provider**; check your client's settings and privacy policy. Apple apps may also sync data with your configured accounts.
 
-Built for people who juggle **multiple email accounts** and want an assistant that can actually read their **native Apple Mail / Calendar / Photos** to help plan a day — without handing that data to a web API.
+Built for people who juggle **multiple email accounts** and want an assistant that can read their **native Apple Mail / Calendar / Photos** to help plan a day, without connecting those apps to a separate hosted integration service.
 
 ## Why local?
 
@@ -100,7 +100,7 @@ After changing any of these, **fully quit and reopen your MCP client** so it pic
 
 Apple's PhotoKit exposes only **two** permission levels: *"Add Photos Only"* and *"Full Access"* (read/write). **There is no read-only tier.** To read photo metadata or export a thumbnail at all, an app is required to request Full Access — there simply is no narrower permission to ask for.
 
-This server never writes to your Photos library. `search_photos` reads metadata; `view_photos` exports *downscaled copies to a temp folder on disk*. No asset is ever created, edited, or deleted (the code calls zero PhotoKit mutating APIs — see the `READ-ONLY GUARANTEE` comment in [`photos_helper.swift`](photos_helper.swift)). The permission label is Apple's; the behavior is read-only.
+This server never writes to your Photos library. `search_photos` reads metadata; `view_photos` exports downscaled copies to a private temporary folder, then removes it after the call. An abrupt termination may leave copies behind in your system temporary directory. No asset is created, edited, or deleted (see [`photos_helper.swift`](photos_helper.swift)). iCloud-only photos are not downloaded by default; `view_photos` can opt in with `allow_icloud_download: true`. The permission label is Apple's; the behavior is read-only.
 
 ## Wiring it into your MCP client
 
@@ -131,10 +131,11 @@ claude mcp add local-apple -- node /absolute/path/to/local-apple-mcp/server.js
 
 ## Security model
 
-- **Transport is stdio.** The server speaks JSON-RPC over stdin/stdout to the client that launched it. It opens no network sockets and makes no outbound connections.
+- **Transport is stdio.** The server exchanges data with the client that launched it. The client may transmit returned mail, events, photo metadata, images, or notes to a model provider; local execution does not prevent that. PhotoKit may download iCloud-only photos if explicitly enabled, and Apple apps can sync through their configured accounts.
 - **Read-only, except one create-only write.** `read_mail`, `read_calendar`, `search_photos`, and `view_photos` cannot change anything. `create_note` can only *add* a new note.
 - **Runs as you.** It has exactly the access your macOS user + the granted TCC permissions allow — nothing more.
-- **Your data stays in config.json**, which is gitignored.
+- **Configuration** can contain personal data and is gitignored. It is not encrypted. Photo exports are temporary local files; `create_note` writes to Notes and may sync through the account used by Notes.
+- **Untrusted content:** email and event text can contain instructions intended to manipulate an assistant. Review tool use and approvals in your client, and limit access to other tools where appropriate.
 
 ## Limitations
 

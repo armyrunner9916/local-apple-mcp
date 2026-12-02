@@ -207,17 +207,21 @@ if flag("--export") {
     let opts = PHImageRequestOptions()
     opts.isSynchronous = true
     opts.deliveryMode = .highQualityFormat
-    opts.isNetworkAccessAllowed = true   // pull from iCloud if not local
+    opts.isNetworkAccessAllowed = flag("--allow-icloud-download")
     opts.resizeMode = .exact
 
     var out: [[String: Any]] = []
     fetchResult.enumerateObjects { asset, _, _ in
         let target = CGSize(width: maxDim, height: maxDim) // aspect-fit, capped
         var savedPath = ""
+        var exportError = "Could not export photo."
         manager.requestImage(
             for: asset, targetSize: target,
             contentMode: .aspectFit, options: opts
         ) { image, info in
+            if !opts.isNetworkAccessAllowed, (info?[PHImageResultIsInCloudKey] as? Bool) == true {
+                exportError = "Photo is in iCloud. Set allow_icloud_download to true to download it."
+            }
             guard let image = image,
                   let tiff = image.tiffRepresentation,
                   let rep = NSBitmapImageRep(data: tiff),
@@ -228,13 +232,18 @@ if flag("--export") {
                 .replacingOccurrences(of: "/", with: "_")
                 .replacingOccurrences(of: ":", with: "_")
             let p = "\(outDir)/\(safe).jpg"
-            try? jpeg.write(to: URL(fileURLWithPath: p))
-            savedPath = p
+            do {
+                try jpeg.write(to: URL(fileURLWithPath: p), options: .atomic)
+                savedPath = p
+            } catch {
+                savedPath = ""
+            }
         }
         out.append([
             "id":   asset.localIdentifier,
             "path": savedPath,
-            "ok":   !savedPath.isEmpty
+            "ok":   !savedPath.isEmpty,
+            "error": savedPath.isEmpty ? exportError : ""
         ])
     }
 
