@@ -9,6 +9,7 @@ function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'apple-results-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.copyFileSync(path.join(__dirname, '..', 'server.js'), path.join(root, 'server.js'));
+  fs.copyFileSync(path.join(__dirname, '..', 'mail-body.js'), path.join(root, 'mail-body.js'));
   return root;
 }
 function call(root, name, args) {

@@ -7,7 +7,8 @@
  * sync data or download iCloud assets when explicitly requested.
  *
  * Tools:
- *   read_mail       (read-only)   Apple Mail — unread + flagged messages
+ *   read_mail       (read-only)   Apple Mail inbox search, including read mail
+ *   read_mail_body  (read-only)   On-demand inbox message text
  *   read_calendar   (read-only)   Apple Calendar — events, recurrence-expanded
  *   search_photos   (read-only)   Photos library — metadata only, no image bytes
  *   view_photos     (read-only)   Photos library — exports downscaled JPEGs to a
@@ -25,6 +26,7 @@ const readline = require("readline");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
+const mailBody = require("./mail-body");
 
 const CALENDAR_HELPER = path.join(__dirname, "calendar_helper");
 const PHOTOS_HELPER = path.join(__dirname, "photos_helper");
@@ -186,10 +188,11 @@ function checkUpcomingSpecialDates(daysAhead = 14) {
 // ── MCP Tools ─────────────────────────────────────────────────────────────────
 
 const TOOLS = [
+  mailBody.tool,
   {
     name: "read_mail",
     description:
-      "Read unread or flagged inbox messages from Apple Mail. Optional sender and subject filters are case-insensitive substring matches. Up to 1000 candidate entries are scanned per account; results are deduplicated and sorted newest first within that scan, with independent pagination. Read-only.",
+      "Search Apple Mail inboxes, defaulting to unread or flagged messages from the last 30 days. Set scope to all and all_dates true to search all messages. Each call scans 100 inbox entries per account by default (adjustable to 1–1000) and sorts matches newest first within that slice. Use next_offset for more matches in the slice, then next_scan_cursor to advance through the inbox. Positions can shift as mail changes; ordering is not global. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -212,6 +215,11 @@ const TOOLS = [
         sender: { type: "string", maxLength: 200, description: "Optional case-insensitive sender substring." },
         subject: { type: "string", maxLength: 200, description: "Optional case-insensitive subject substring." },
         offset: { type: "integer", description: "Zero-based offset applied separately to each account (default 0)." },
+        scan_cursor: { type: "integer", description: "Zero-based raw inbox position for the next scan slice, per account (default 0)." },
+        scan_limit: { type: "integer", description: "Inbox entries to scan per account and call (default 100, maximum 1000); lower this if Mail times out." },
+        scope: { type: "string", enum: ["unread_flagged", "all"], description: "Message selection (default unread_flagged)." },
+        all_dates: { type: "boolean", description: "Search all dates instead of the days_back window (default false)." },
+        include_previews: { type: "boolean", description: "Fetch previews for returned messages (default false). May load message bodies from the provider." },
       },
     },
   },
@@ -311,7 +319,7 @@ const TOOLS = [
 
 // Validate at runtime: tool schemas are hints to clients, not a security boundary.
 const INTEGER_LIMITS = {
-  read_mail: { max_messages: [1, 100], days_back: [1, 3650], offset: [0, 1000] },
+  read_mail: { max_messages: [1, 100], days_back: [1, 3650], offset: [0, 1000], scan_cursor: [0, 2147482647], scan_limit: [1, 1000] },
   read_calendar: { days_ahead: [1, 30] },
   search_photos: { days_back: [1, 36500], limit: [1, 200], offset: [0, 10000] },
   view_photos: { max_dim: [64, 2048] },
@@ -347,13 +355,15 @@ function validateArguments(name, args) {
       throw new Error(`${key} must be an integer between ${bounds[0]} and ${bounds[1]}`);
     if (name === "read_mail" && typeof value === "string" && schema.maxLength !== undefined && value.length > schema.maxLength)
       throw new Error(`${key} must be at most ${schema.maxLength} characters`);
+    if (name === "read_mail" && schema.enum && !schema.enum.includes(value))
+      throw new Error(`${key} must be one of the supported values`);
   }
   return args;
 }
 
 // ── Tool Handlers ─────────────────────────────────────────────────────────────
 
-function handleReadMail({ max_messages = 10, accounts, days_back = 30, offset = 0, sender = '', subject = '' } = {}) {
+function handleReadMail({ max_messages = 10, accounts, days_back = 30, offset = 0, sender = '', subject = '', scan_cursor = 0, scan_limit = 100, scope = 'unread_flagged', all_dates = false, include_previews = false } = {}) {
   const targetAccounts = accounts && accounts.length ? accounts : CONFIG.mail.accounts;
   if (!Array.isArray(targetAccounts) || targetAccounts.some((a) => typeof a !== 'string' || !a.length || a.includes('\0'))) {
     throw new Error('Configured mail accounts must be nonempty strings without NUL');
@@ -375,32 +385,42 @@ end encodeText
 on run argv
   set acctName to item 1 of argv
   set daysBack to (item 2 of argv) as integer
+  set scopeName to "unread_flagged"
+  set allDates to false
+  set scanCursor to 0
+  set scanLimit to 100
+  if (count of argv) ≥ 7 then
+    set scopeName to item 4 of argv
+    set allDates to (item 5 of argv is "true")
+    set scanCursor to (item 6 of argv) as integer
+    set scanLimit to (item 7 of argv) as integer
+  end if
   tell application "Mail"
     launch
     set acct to account acctName
     set inboxRef to mailbox "INBOX" of acct
     set referenceDate to current date
     set cutoffDate to referenceDate - (daysBack * days)
-    set unreadMessages to (messages of inboxRef whose read status is false and date received > cutoffDate)
-    set flaggedMessages to (messages of inboxRef whose flagged status is true and date received > cutoffDate)
-    set allMessages to unreadMessages & flaggedMessages
     set output to ""
-    set scanned to 0
-    repeat with m in allMessages
-      if scanned ≥ 1000 then
-        set output to output & "#SCAN_TRUNCATED" & linefeed
-        exit repeat
-      end if
-      set scanned to scanned + 1
-      set msgId to id of m as text
-      set msgSender to sender of m as text
-      set msgSubject to subject of m as text
-      set msgDate to date received of m
-      set msgTime to (msgDate - referenceDate) as integer
-      set msgRead to read status of m
-      set msgFlagged to flagged status of m
-      set output to output & (my encodeText(msgId)) & tab & (my encodeText(msgSender)) & tab & (my encodeText(msgSubject)) & tab & (my encodeText(msgDate as text)) & tab & msgTime & tab & (msgRead as text) & tab & (msgFlagged as text) & linefeed
-    end repeat
+    set inboxCount to count messages of inboxRef
+    set scanEnd to scanCursor + scanLimit
+    if scanEnd > inboxCount then set scanEnd to inboxCount
+    if scanCursor < inboxCount then
+      repeat with messageIndex from (scanCursor + 1) to scanEnd
+        set m to message messageIndex of inboxRef
+        set msgDate to date received of m
+        set msgRead to read status of m
+        set msgFlagged to flagged status of m
+        if (allDates or msgDate > cutoffDate) and (scopeName is "all" or msgRead is false or msgFlagged is true) then
+          set msgId to id of m as text
+          set msgSender to sender of m as text
+          set msgSubject to subject of m as text
+          set msgTime to (msgDate - referenceDate) as integer
+          set output to output & (my encodeText(msgId)) & tab & (my encodeText(msgSender)) & tab & (my encodeText(msgSubject)) & tab & (my encodeText(msgDate as text)) & tab & msgTime & tab & (msgRead as text) & tab & (msgFlagged as text) & linefeed
+        end if
+      end repeat
+    end if
+    if scanEnd < inboxCount then set output to output & "#SCAN_TRUNCATED" & linefeed
     return output
   end tell
 end run`;
@@ -450,7 +470,9 @@ end run`;
   };
   for (const account of targetAccounts) {
     try {
-      const raw = runOsascript(script, [account, days_back, max_messages], timeRemaining());
+      const args = [account, days_back, max_messages];
+      if (scan_cursor !== 0 || scan_limit !== 100 || scope !== 'unread_flagged' || all_dates) args.push(scope, String(all_dates), scan_cursor, scan_limit);
+      const raw = runOsascript(script, args, timeRemaining());
       const unique = new Map();
       let scanTruncated = false;
       for (const line of raw ? raw.split('\n') : []) {
@@ -475,7 +497,7 @@ end run`;
       const messages = filtered.slice(offset, offset + max_messages).map(({ sort_time, ...message }) => message);
       const nextOffset = offset + messages.length < filtered.length ? offset + messages.length : null;
       let previewError = null;
-      if (messages.length) {
+      if (include_previews && messages.length) {
         try {
           const previewRaw = runOsascript(previewScript, [account, ...messages.map((message) => message.id)], timeRemaining());
           const previews = new Map();
@@ -496,19 +518,19 @@ end run`;
         }
       }
       if (previewError) failed++;
-      results.push({ account, messages, total_matches_in_scan: filtered.length, offset, truncated: nextOffset !== null || scanTruncated, next_offset: nextOffset, scan_truncated: scanTruncated, error: previewError });
+      results.push({ account, messages, total_matches_in_scan: filtered.length, offset, truncated: nextOffset !== null || scanTruncated, next_offset: nextOffset, scan_cursor, scan_limit, next_scan_cursor: scanTruncated ? scan_cursor + scan_limit : null, scan_truncated: scanTruncated, error: previewError });
     } catch (error) {
       failed++;
       const reason = error.code === 'ETIMEDOUT' ? 'Mail request timed out; try a shorter date window.'
         : error.code === 'ENOENT' ? 'osascript is unavailable; run on macOS.'
         : error.message === 'Unexpected Mail output' ? 'Mail returned unexpected data.'
         : 'Unable to read this account; check Mail access and account name.';
-      results.push({ account, messages: [], total_matches_in_scan: null, offset, truncated: false, next_offset: null, scan_truncated: null, error: reason });
+      results.push({ account, messages: [], total_matches_in_scan: null, offset, truncated: false, next_offset: null, scan_cursor, scan_limit, next_scan_cursor: null, scan_truncated: null, error: reason });
     }
   }
   return {
     isError: failed > 0,
-    content: [{ type: 'text', text: JSON.stringify({ days_back, accounts: results, pagination: 'Offsets are per account; results can change as the mailbox changes. If scan_truncated is true, some candidates were not scanned and cannot be paged through.' }) }],
+    content: [{ type: 'text', text: JSON.stringify({ scope, days_back: all_dates ? null : days_back, accounts: results, pagination: 'Per account, follow next_offset within this scan first, then next_scan_cursor with offset 0. Keep the same filters and scan_limit. Results are sorted only within each scan. Cursors are live inbox positions: mailbox changes can cause skips or repeats.' }) }],
   };
 }
 
@@ -850,6 +872,7 @@ rl.on("line", (line) => {
       let result;
       validateArguments(name, args);
       if (name === "read_mail") result = handleReadMail(args);
+      else if (name === "read_mail_body") result = mailBody.handle(args);
       else if (name === "read_calendar") result = handleReadCalendar(args);
       else if (name === "search_photos") result = handleSearchPhotos(args);
       else if (name === "view_photos") result = handleViewPhotos(args);

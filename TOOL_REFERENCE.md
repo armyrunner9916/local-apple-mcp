@@ -4,19 +4,38 @@ Tools are called through your MCP client. Arguments must be a JSON object, numbe
 
 ## read_mail
 
-Reads unread or flagged inbox messages, with sender, subject, date and up to 200 characters of content. It does not change messages. Results are deduplicated by Mail's native message ID within each account and inbox, filtered, then sorted newest first within the scan (ID breaks ties). Mail scans up to 1,000 candidates per account before filtering, including duplicates across unread and flagged lists; if `scan_truncated` is true, results may omit matches, need not include the newest matching messages, and the omitted candidates cannot be paged through. The scan can be slow and time out; use a shorter `days_back` window. Dates are returned in Mail's local display format, not ISO 8601.
+By default, reads metadata for recent unread or flagged inbox messages. Set `scope` to `all` and `all_dates` to true to include read messages and older mail. Search covers each account's INBOX, not Sent, Archive or other mailboxes. Results are deduplicated by Mail's local message ID within each account and inbox, then sorted newest first within each scan slice; ordering is not global across slices. Dates use Mail's local display format, not ISO 8601. Previews are opt-in for the selected result page; requesting one may cause Mail to load the full message body or contact its provider.
 
 | Argument | Default | Allowed values |
 | --- | --- | --- |
 | `accounts` | Configured `mail.accounts` | Array of up to 20 nonempty account-name strings. An empty array also uses configured accounts. |
 | `max_messages` | 10 | 1–100 per account |
 | `days_back` | 30 | 1–3650 |
+| `scope` | `unread_flagged` | `unread_flagged` or `all` (includes read messages) |
+| `all_dates` | false | Boolean; true removes the date cutoff |
 | `sender`, `subject` | No filter | Case-insensitive substring, up to 200 characters each |
-| `offset` | 0 | 0–1000; applied independently per account |
+| `offset` | 0 | 0–1000; result offset within the current scan slice, per account |
+| `scan_cursor` | 0 | Raw inbox position for the next slice, applied per account |
+| `scan_limit` | 100 | 1–1000 inbox entries scanned per account and call |
+| `include_previews` | false | Boolean; fetch up to 200 characters for each selected result |
 
 Example arguments: `{"accounts":["Example Account"],"max_messages":1,"days_back":7}`. Account names must match Mail, which may use a label rather than an email address.
 
-Each account has `messages`, `error`, `total_matches_in_scan`, `offset`, `next_offset`, `truncated`, and `scan_truncated`. Offsets paginate the current live mailbox, not a snapshot; messages changing between calls can shift pages. With `scan_truncated: true`, `next_offset: null` does not mean all matching messages were found.
+Each account has `messages`, `error`, `total_matches_in_scan`, `next_offset`, `next_scan_cursor`, and `scan_truncated`. Follow `next_offset` within a slice first; when it is null, follow `next_scan_cursor` with `offset: 0`, keeping the same filters and `scan_limit`. Even an empty slice can have a next cursor. If accounts have different cursors, query them separately. Results reflect a live inbox, not a snapshot: messages arriving, moving, or disappearing can cause duplicates or gaps between calls. Indexed Mail scanning can be slow or time out; reduce `scan_limit` if necessary. A failed scan must be retried and does not indicate completion.
+
+Example arguments for all dates and both read and unread messages: `{"accounts":["Example Account"],"scope":"all","all_dates":true,"scan_limit":100}`.
+
+## read_mail_body
+
+Fetches the text content of one INBOX message identified by `account` and local `id` returned from `read_mail`. This is an explicit read that may send the body to the MCP client and its model provider. Attachments and raw MIME are not returned. Mail may materialize the full message or contact its provider before returning a chunk; the tool limits output, not Mail's memory or network activity. Whether reading content changes Mail's read state is unverified and should be tested on a Mac.
+
+| Argument | Default | Allowed values |
+| --- | --- | --- |
+| `account`, `id` | Required | Exact account name and numeric local message ID from `read_mail` |
+| `max_chars` | 100000 | 1–100000 AppleScript characters per chunk |
+| `offset` | 0 | 0–2147483647 AppleScript character position |
+
+Use `next_offset` while `has_more` is true to retrieve later chunks; a null next offset with `has_more: true` means the offset ceiling was reached. These are live reads; a moved, deleted or changed message may fail or yield different text between calls. Unicode character indexing and read-state behavior require native verification.
 
 ## read_calendar
 

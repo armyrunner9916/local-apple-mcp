@@ -10,6 +10,7 @@ function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'apple-mcp-protocol-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.copyFileSync(path.join(__dirname, '..', 'server.js'), path.join(dir, 'server.js'));
+  fs.copyFileSync(path.join(__dirname, '..', 'mail-body.js'), path.join(dir, 'mail-body.js'));
   return dir;
 }
 function exchange(dir, lines) {
@@ -37,7 +38,7 @@ test('one stdio session initializes, lists tools and calls a tool', (t) => {
   assert.equal(replies[0].result.serverInfo.name, 'local-apple-mcp');
   assert.deepEqual(replies[0].result.capabilities.tools, {});
   const tools = replies[1].result.tools;
-  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['create_note', 'read_calendar', 'read_mail', 'search_photos', 'view_photos']);
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), ['create_note', 'read_calendar', 'read_mail', 'read_mail_body', 'search_photos', 'view_photos']);
   assert.ok(tools.every((tool) => tool.inputSchema.type === 'object'));
   const view = tools.find((tool) => tool.name === 'view_photos');
   assert.ok(view.inputSchema.required.includes('ids'));
@@ -66,7 +67,7 @@ test('malformed calls and unknown methods return errors and do not kill the serv
   }
   assert.equal(replies[6].error.code, -32601);
   assert.equal(replies[7].id, 'still-running');
-  assert.equal(replies[7].result.tools.length, 5);
+  assert.equal(replies[7].result.tools.length, 6);
 });
 
 test('bad JSON does not prevent subsequent valid requests', (t) => {
@@ -74,7 +75,7 @@ test('bad JSON does not prevent subsequent valid requests', (t) => {
   const replies = exchange(dir, ['{broken', request(1, 'tools/list')]);
   assert.equal(replies[0].error.code, -32700);
   assert.equal(replies.at(-1).id, 1);
-  assert.equal(replies.at(-1).result.tools.length, 5);
+  assert.equal(replies.at(-1).result.tools.length, 6);
 });
 
 test('newer clients can see the supported protocol version and a successful tool call', (t) => {
@@ -100,7 +101,7 @@ test('missing platform helpers return a tool result without terminating the sess
   assert.match(replies[1].result.content[0].text, /Unable to read Photos/);
   assert.equal(replies[0].result.isError, true);
   assert.equal(replies[1].result.isError, true);
-  assert.equal(replies[2].result.tools.length, 5);
+  assert.equal(replies[2].result.tools.length, 6);
 });
 
 test('helper permission errors and empty notes are reported as tool errors', (t) => {
@@ -135,5 +136,5 @@ test('invalid JSON-RPC values produce errors while ping and notifications preser
   assert.equal(replies[2].id, 1);
   assert.deepEqual(replies[2].result, {});
   assert.equal(replies[3].id, 2);
-  assert.equal(replies[3].result.tools.length, 5);
+  assert.equal(replies[3].result.tools.length, 6);
 });
